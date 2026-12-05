@@ -1,49 +1,38 @@
 """The Niimbot BLE integration."""
 
-import base64
-import io
+import asyncio
+import importlib
 import logging
-from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from time import monotonic
 
 from bleak_retry_connector import close_stale_connections_by_address
+from blesession import fallback_report
 from homeassistant.components import bluetooth
 from homeassistant.components.image import Image
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_SCAN_INTERVAL, Platform
-from homeassistant.core import (
-    HomeAssistant,
-    ServiceCall,
-    ServiceResponse,
-    SupportsResponse,
-    callback,
-)
-from homeassistant.exceptions import (
-    HomeAssistantError,
-    ServiceValidationError,
-)
-from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.typing import ConfigType
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .cloud import LabelCloudLookup
 from .const import (
-    CONF_CONFIRM_EVERY_NTH_PRINT_LINE,
     CONF_KEEP_CONNECTION,
     CONF_USE_CLOUD_LABEL_INFO,
     CONF_USE_SOUND,
-    CONF_WAIT_BETWEEN_EACH_PRINT_LINE,
-    DEFAULT_CONFIRM_EVERY_NTH_PRINT_LINE,
     DEFAULT_KEEP_CONNECTION,
     DEFAULT_SCAN_INTERVAL,
     DEFAULT_USE_CLOUD_LABEL_INFO,
-    DEFAULT_WAIT_BETWEEN_EACH_PRINT_LINE,
     DOMAIN,
     EMPTY_PNG,
     ImageAndBLEData,
 )
-from .niimprint import BLEData, NiimbotDevice, PrinterError, PrinterTimeout
-from .niimprint.model import get_supported_label_type_codes
-from .render import render_image
+from .data import NiimbotRuntimeData
+from .entity import async_sync_device_registry
+from .niimprint import BLEData, NiimbotDevice
+from .services import async_setup_services
+from .session_report import build_session_report
+from .types import NiimbotConfigEntry
 
 PLATFORMS: list[Platform] = [
     Platform.SENSOR,
@@ -56,160 +45,37 @@ PLATFORMS: list[Platform] = [
 
 _LOGGER = logging.getLogger(__name__)
 
-_MISSING_BLE_RECOVERY_COOLDOWN = 15 * 60
-_MISSING_BLE_ACTIVE_SCAN_DURATION = 5.0
+# Config-entry only: a `niimbot:` YAML section is rejected at startup.
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 
-@dataclass
-class _MissingBLERecoveryState:
-    """Track bounded recovery attempts for one configured printer."""
-
-    last_attempt: float | None = None
-    missing: bool = False
-    ble_recovery_count: int = 0
-    last_ble_recovery: datetime | None = None
-    last_ble_recovery_result: str | None = None
-
-    def reset(self) -> None:
-        """Reset cooldown state after the device becomes available."""
-        self.last_attempt = None
-        self.missing = False
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Set up domain services once for this Home Assistant instance."""
+    async_setup_services(hass)
+    await _async_setup_llm_api(hass)
+    return True
 
 
-async def _recover_stale_connection(address: str, device: NiimbotDevice) -> None:
-    """Clear both local and connector-level state after a printer timeout."""
-    await device.disconnect()
-    await close_stale_connections_by_address(address)
+async def _async_setup_llm_api(hass: HomeAssistant) -> None:
+    """Offer the AI agent tools when this Home Assistant can.
 
-
-async def _recover_missing_ble_device(
-    hass: HomeAssistant,
-    address: str,
-    device: NiimbotDevice,
-    recovery_state: _MissingBLERecoveryState | None = None,
-):
-    """Run one bounded recovery attempt for a missing HA BLE device."""
-    _LOGGER.debug("Starting stale connection cleanup for %s", address)
+    `homeassistant.helpers.llm` imports the conversation integration, whose
+    requirements (hassil) older releases do not always have installed. Printing
+    must not depend on that, so the import is attempted here and skipped on failure.
+    """
     try:
-        await device.disconnect()
-    except Exception as err:
-        _LOGGER.debug("Local BLE cleanup failed for %s: %s", address, err)
-
-    try:
-        await close_stale_connections_by_address(address)
-    except Exception as err:
-        _LOGGER.debug("Connector BLE cleanup failed for %s: %s", address, err)
-
-    clear_history = getattr(
-        bluetooth, "async_clear_advertisement_history", None
-    )
-    if clear_history is not None:
-        try:
-            clear_history(hass, address)
-            _LOGGER.debug("Advertisement history cleared for %s", address)
-        except Exception as err:
-            _LOGGER.debug(
-                "Unable to clear advertisement history for %s: %s", address, err
-            )
-
-    try:
-        bluetooth.async_rediscover_address(hass, address)
-        _LOGGER.debug("Rediscovery requested for %s", address)
-    except Exception as err:
-        _LOGGER.debug("Unable to request rediscovery for %s: %s", address, err)
-
-    ble_device = bluetooth.async_ble_device_from_address(hass, address)
-    if ble_device is not None:
-        return ble_device
-
-    request_active_scan = getattr(bluetooth, "async_request_active_scan", None)
-    if request_active_scan is not None:
-        try:
-            await request_active_scan(hass, _MISSING_BLE_ACTIVE_SCAN_DURATION)
-            _LOGGER.debug("Active scan completed for %s", address)
-        except Exception as err:
-            if recovery_state is not None:
-                recovery_state.last_ble_recovery_result = "scan_failed"
-            _LOGGER.debug("Active scan failed for %s: %s", address, err)
-
-    return bluetooth.async_ble_device_from_address(hass, address)
-
-
-async def _async_update_niimbot(
-    hass: HomeAssistant,
-    address: str,
-    device: NiimbotDevice,
-    recovery_state: _MissingBLERecoveryState,
-) -> BLEData:
-    """Update a printer, recovering when HA has lost its BLE device."""
-    ble_device = bluetooth.async_ble_device_from_address(hass, address)
-    if ble_device is None:
-        now = monotonic()
-        if (
-            recovery_state.last_attempt is not None
-            and now - recovery_state.last_attempt < _MISSING_BLE_RECOVERY_COOLDOWN
-        ):
-            _LOGGER.debug(
-                "BLE device missing for %s; recovery skipped because cooldown is active",
-                address,
-            )
-            return device.ble_data
-
-        if not recovery_state.missing:
-            _LOGGER.debug(
-                "BLE device not available for address %s; attempting recovery",
-                address,
-            )
-        else:
-            _LOGGER.debug("BLE device still missing for %s; retrying recovery", address)
-
-        recovery_state.missing = True
-        recovery_state.last_attempt = now
-        recovery_state.ble_recovery_count += 1
-        recovery_state.last_ble_recovery = datetime.now(timezone.utc)
-        recovery_state.last_ble_recovery_result = None
-        ble_device = await _recover_missing_ble_device(
-            hass, address, device, recovery_state
+        llm_api = await hass.async_add_import_executor_job(
+            importlib.import_module, f"{__name__}.llm_api"
         )
-        if ble_device is None:
-            if recovery_state.last_ble_recovery_result is None:
-                recovery_state.last_ble_recovery_result = "still_unavailable"
-            _LOGGER.debug(
-                "BLE device still unavailable for %s after recovery", address
-            )
-            return device.ble_data
-
-        recovery_state.last_ble_recovery_result = "success"
-        _LOGGER.debug("BLE device found for %s after recovery", address)
-
-    if recovery_state.missing:
-        _LOGGER.debug("BLE device available again for %s", address)
-    recovery_state.reset()
-
-    try:
-        return await device.update_device(ble_device)
-    except PrinterTimeout as err:
-        _LOGGER.warning(
-            "Printer timed out for %s: %s; clearing stale BLE connection",
-            address,
-            err,
-        )
-        recovery_state.ble_recovery_count += 1
-        recovery_state.last_ble_recovery = datetime.now(timezone.utc)
-        recovery_state.last_ble_recovery_result = "timeout_cleanup"
-        await _recover_stale_connection(address, device)
-    except Exception as err:
-        _LOGGER.warning(
-            "Unable to fetch data from %s: %s; returning last known data",
-            address,
-            err,
-        )
-    return device.ble_data
+    except ImportError as err:
+        _LOGGER.info("AI agent tools are unavailable on this Home Assistant: %s", err)
+        return
+    llm_api.async_setup_llm_api(hass)
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+async def async_setup_entry(hass: HomeAssistant, entry: NiimbotConfigEntry) -> bool:
     """Set up Niimbot BLE device from a config entry."""
-    hass.data.setdefault(DOMAIN, {})
+    entry.async_on_unload(entry.add_update_listener(_async_reload_entry))
     address = entry.unique_id
     # Legacy option — only seeds the Connection Sound switch until get_sound works.
     connection_sound_seed = entry.options.get(
@@ -217,33 +83,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     )
     scan_interval = float(
         entry.options.get(
-            CONF_SCAN_INTERVAL, entry.data.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
-        )
-    )
-    # Number of seconds (usually sub-second amount) to wait between
-    # data packet sends.  Too little and you risk your BLE proxy
-    # getting congested or failing to write data to your printer.
-    wait_between_each_print_line = int(
-        entry.options.get(
-            CONF_WAIT_BETWEEN_EACH_PRINT_LINE,
-            entry.data.get(
-                CONF_WAIT_BETWEEN_EACH_PRINT_LINE,
-                DEFAULT_WAIT_BETWEEN_EACH_PRINT_LINE,
-            ),
-        )
-    )
-    # The default for most printers is 1 which means every line
-    # written causes a read from the printer, which is very slow
-    # (0.1 ms per line sent).  With this you can tell the code
-    # to fire-and-forget up to N-1 lines sent to the printer
-    # confirmation, and confirm on the Nth line.
-    confirm_every_nth_print_line = int(
-        entry.options.get(
-            CONF_CONFIRM_EVERY_NTH_PRINT_LINE,
-            entry.data.get(
-                CONF_CONFIRM_EVERY_NTH_PRINT_LINE,
-                DEFAULT_CONFIRM_EVERY_NTH_PRINT_LINE,
-            ),
+            CONF_SCAN_INTERVAL,
+            entry.data.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL),
         )
     )
     keep_connection = bool(
@@ -266,9 +107,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     ble_device = bluetooth.async_ble_device_from_address(hass, address)
     if not ble_device:
-        _LOGGER.debug(
-            "Could not find Niimbot device with address %s during setup; continuing without initial data",
-            address,
+        _LOGGER.warning(
+            "Niimbot printer is not visible during setup; wake it and check Bluetooth connectivity",
         )
 
     niimbot = NiimbotDevice(
@@ -276,7 +116,56 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         keep_connection=keep_connection,
         connection_sound_seed=connection_sound_seed,
     )
-    recovery_state = _MissingBLERecoveryState()
+
+    def _publish_session_report(operation: str, trace, outcome) -> None:
+        """Freeze this session's report once, then refresh the sensors.
+
+        ``radio_facts`` reads RSSI and path count live, so rebuilding an older
+        trace on a later poll would replace that session's radio with whatever
+        the adapter sees now. Only the trace that just finished is rendered.
+        Diagnostics must not mask the session's own outcome: a report that
+        cannot be built is replaced by ``fallback_report`` so the session is
+        still counted.
+        """
+        try:
+            report = build_session_report(
+                hass,
+                address,
+                operation=operation,
+                trace=trace,
+                exc=outcome,
+            )
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.debug(
+                "Building the session report failed (%s); using fallback",
+                type(err).__name__,
+            )
+            report = fallback_report(operation, trace=trace, exc=outcome)
+        else:
+            _LOGGER.debug(
+                "Session completed: operation=%s success=%s failed_stage=%s",
+                operation,
+                report.get("success"),
+                report.get("failed_stage"),
+            )
+        # Before ``record``: it notifies the sensors, and Last Error's
+        # attributes must already be this session's by then.
+        if niimbot.last_error_trace is trace:
+            niimbot.last_error_report = report
+        niimbot.reports.record(report)
+
+    niimbot.callback_session = _publish_session_report
+    cloud_tasks: set[asyncio.Task] = set()
+
+    async def _async_cleanup() -> None:
+        """Stop entry-owned lookups before releasing the BLE connection."""
+        tasks = tuple(cloud_tasks)
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        await coordinator.async_shutdown()
+        await niimbot.disconnect()
 
     async def _refresh_cloud_label_info(barcode: str) -> None:
         """Resolve a label barcode via the cloud catalogue and push the result.
@@ -296,16 +185,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             "barcode": barcode,
             "requested_at": requested_at,
         }
-        coordinator.async_set_updated_data(niimbot.ble_data)
+        coordinator.async_update_listeners()
 
         try:
             info = await cloud_lookup.get(barcode)
         except Exception as err:  # noqa: BLE001 — never leave the sensor on pending
             _LOGGER.warning(
-                "Cloud label lookup for %s raised %s",
-                barcode,
-                f"{type(err).__name__}: {err!r}",
-                exc_info=True,
+                "Cloud label lookup failed (%s); check network access and retry",
+                type(err).__name__,
             )
             if niimbot._cloud_lookup_barcode == barcode:
                 niimbot._cloud_lookup_barcode = None
@@ -313,9 +200,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 "status": "error",
                 "barcode": barcode,
                 "requested_at": requested_at,
-                "error": f"{type(err).__name__}: {err!r}",
+                "error": type(err).__name__,
             }
-            coordinator.async_set_updated_data(niimbot.ble_data)
+            coordinator.async_update_listeners()
             return
 
         if not cloud_lookup.last_result_definitive:
@@ -330,7 +217,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             if cloud_lookup.last_error:
                 state["error"] = cloud_lookup.last_error
             niimbot._cloud_lookup_state = state
-            coordinator.async_set_updated_data(niimbot.ble_data)
+            coordinator.async_update_listeners()
             return
 
         if info:
@@ -354,14 +241,22 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         niimbot._cloud_lookup_state = state
         if new_attrs != niimbot._cloud_label_attrs:
             niimbot._cloud_label_attrs = new_attrs
-        coordinator.async_set_updated_data(niimbot.ble_data)
+        coordinator.async_update_listeners()
 
     async def _async_update_method() -> BLEData:
         """Get data from Niimbot BLE."""
-        try:
-            data = await _async_update_niimbot(
-                hass, address, niimbot, recovery_state
+        ble_device = bluetooth.async_ble_device_from_address(hass, address)
+        if ble_device is None:
+            raise UpdateFailed(
+                "Printer is not visible to a connectable Bluetooth adapter; wake it and check the proxy"
             )
+
+        try:
+            data = await niimbot.update_device(ble_device)
+        except Exception as err:
+            raise UpdateFailed(
+                f"Unable to fetch printer data ({type(err).__name__}); wake the printer and check Bluetooth connectivity"
+            ) from err
         finally:
             # Fire roll-change events even when the rest of the poll failed
             # after RFID data was already applied.
@@ -374,7 +269,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if cloud_lookup is not None:
             barcode = data.sensors.get("label_sku")
             if barcode and barcode != niimbot._cloud_lookup_barcode:
-                hass.async_create_task(_refresh_cloud_label_info(barcode))
+                task = entry.async_create_background_task(
+                    hass, _refresh_cloud_label_info(barcode), "Niimbot label lookup"
+                )
+                cloud_tasks.add(task)
+                task.add_done_callback(cloud_tasks.discard)
 
         return data
 
@@ -386,13 +285,27 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         update_interval=timedelta(seconds=scan_interval),
     )
     coordinator.data = niimbot.ble_data
-    await coordinator.async_refresh()
+    try:
+        await coordinator.async_refresh()
+    except BaseException:
+        await _async_cleanup()
+        raise
     if not coordinator.last_update_success:
         _LOGGER.warning(
-            "Initial update failed for %s; entities will start as unavailable: %s",
-            address,
+            "Initial printer update failed; entities will start as unavailable: %s",
             coordinator.last_exception,
         )
+
+    @callback
+    def _sync_device_registry() -> None:
+        """Model / firmware / serial are only known after the first connection.
+
+        That can be later than entity (device) creation, and through any path
+        that updates coordinator data (poll, print, refresh, settings).
+        """
+        async_sync_device_registry(hass, coordinator.data)
+
+    entry.async_on_unload(coordinator.async_add_listener(_sync_device_registry))
 
     image_coordinator: DataUpdateCoordinator[ImageAndBLEData] = DataUpdateCoordinator(
         hass,
@@ -403,134 +316,41 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         (Image(content_type="image/png", content=EMPTY_PNG), coordinator.data)
     )
 
-    hass.data[DOMAIN][entry.entry_id] = {
-        "coordinator": coordinator,
-        "image_coordinator": image_coordinator,
-        "device": niimbot,
-    }
-
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-
-    @callback
-    # callback for the draw custom service
-    async def printservice(service: ServiceCall) -> ServiceResponse:
-        cloud = niimbot._cloud_label_attrs or {}
-        render_defaults: dict = {}
-        if cloud.get("print_width_px") is not None:
-            render_defaults["width"] = int(cloud["print_width_px"])
-        if cloud.get("print_height_px") is not None:
-            render_defaults["height"] = int(cloud["print_height_px"])
-
-        try:
-            image = await hass.async_add_executor_job(
-                render_image, entry.entry_id, service, hass, render_defaults
-            )
-        except Exception as e:
-            raise ServiceValidationError("Failed to create image: %s" % e) from e
-
-        d = io.BytesIO()
-        image.save(d, format="PNG")
-        d.seek(0)
-        read = d.read()
-        image_coordinator.async_set_updated_data(
-            (Image(content_type="image/png", content=read), coordinator.data)
-        )
-        encoded = base64.b64encode(read).decode("ascii")
-        image_data = f"data:image/png;base64,{encoded}"
-
-        if service.data.get("preview"):
-            return {"image": image_data}
-
-        # Validate label_type locally before opening a BLE connection.
-        # niimbot.get_model_meta() is populated by the coordinator update cycle and
-        # is therefore available without BLE.  If the model is not yet known the
-        # check is skipped; the fallback inside NiimbotDevice.print_image covers that.
-        if "label_type" in service.data:
-            requested_label_type = int(service.data["label_type"])
-        elif cloud.get("paper_type") is not None:
-            requested_label_type = int(cloud["paper_type"])
-        else:
-            requested_label_type = None
-        model_meta = niimbot.get_model_meta()
-        if requested_label_type is not None and model_meta is not None:
-            supported_types = get_supported_label_type_codes(model_meta)
-            if requested_label_type not in supported_types:
-                raise ServiceValidationError(
-                    f"Label type {requested_label_type} is not supported for this printer "
-                    f"(supported label types: {supported_types})"
-                )
-
-        ble_device = bluetooth.async_ble_device_from_address(hass, address)
-        if ble_device is None:
-            raise HomeAssistantError(
-                f"could not find printer with address {address} through your Bluetooth network"
-            )
-
-        try:
-            # Clear leftover 100% in the UI before the BLE job starts.
-            niimbot.begin_print_progress()
-            coordinator.async_set_updated_data(niimbot.ble_data)
-            result = await niimbot.print_image(
-                ble_device,
-                image,
-                density=int(service.data["density"])
-                if "density" in service.data
-                else 3,
-                wait_between_print_lines=float(service.data["wait_between_print_lines"])
-                if "wait_between_print_lines" in service.data
-                else wait_between_each_print_line / 1000,
-                print_line_batch_size=int(service.data["print_line_batch_size"])
-                if "print_line_batch_size" in service.data
-                else confirm_every_nth_print_line,
-                label_type=requested_label_type,
-                copies=int(service.data["copies"]) if "copies" in service.data else 1,
-            )
-            # Push post-print RFID / heartbeat updates into entities immediately.
-            coordinator.async_set_updated_data(niimbot.ble_data)
-            result["image"] = image_data
-            return result
-        except (PrinterError, RuntimeError, ValueError) as e:
-            raise HomeAssistantError("Failed to print: %s" % e) from e
-
-    @callback
-    async def refresh_info_service(service: ServiceCall) -> ServiceResponse:
-        ble_device = bluetooth.async_ble_device_from_address(hass, address)
-        if ble_device is None:
-            raise HomeAssistantError(
-                f"could not find printer with address {address} through your Bluetooth network"
-            )
-        try:
-            data = await niimbot.refresh_info(ble_device)
-            coordinator.async_set_updated_data(data)
-            return {
-                "density": data.density,
-                "printspeed": data.printspeed,
-                "labeltype": data.labeltype,
-                "autoshutdowntime": data.autoshutdowntime,
-                "battery_bucket": niimbot._info_battery_bucket,
-            }
-        except Exception as e:
-            raise HomeAssistantError("Failed to refresh printer info: %s" % e) from e
-
-    # register the services
-    hass.services.async_register(
-        DOMAIN, "print", printservice, supports_response=SupportsResponse.OPTIONAL
-    )
-    hass.services.async_register(
-        DOMAIN,
-        "refresh_info",
-        refresh_info_service,
-        supports_response=SupportsResponse.OPTIONAL,
+    entry.runtime_data = NiimbotRuntimeData(
+        address=address,
+        device=niimbot,
+        coordinator=coordinator,
+        image_coordinator=image_coordinator,
+        cloud_lookup=cloud_lookup,
+        cloud_tasks=cloud_tasks,
     )
 
+    try:
+        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    except BaseException:
+        try:
+            await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+        finally:
+            await _async_cleanup()
+        raise
     return True
 
 
-async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+async def async_unload_entry(hass: HomeAssistant, entry: NiimbotConfigEntry) -> bool:
     """Unload a config entry."""
-    niimbot: NiimbotDevice = hass.data[DOMAIN][entry.entry_id]["device"]
-    await niimbot.disconnect()
-    if unload_ok := await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
-        hass.data[DOMAIN].pop(entry.entry_id)
+    if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+        return False
+    data = entry.runtime_data
+    tasks = tuple(data.cloud_tasks)
+    for task in tasks:
+        task.cancel()
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
+    await data.coordinator.async_shutdown()
+    await data.device.disconnect()
+    return True
 
-    return unload_ok
+
+async def _async_reload_entry(hass: HomeAssistant, entry: NiimbotConfigEntry) -> None:
+    """Reload options through the API supported by the minimum HA version."""
+    await hass.config_entries.async_reload(entry.entry_id)

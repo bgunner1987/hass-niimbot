@@ -9,6 +9,7 @@ Transport, packet framing and the full command ID table for NIIMBOT label printe
 | [printing.md](printing.md) | Image encoding, print sequences, completion detection |
 | [rfid.md](rfid.md) | Reading consumable info from RFID tags |
 | [devices.md](devices.md) | Per-model codes and hardware limits |
+| [protocol-traces.md](protocol-traces.md) | Captured command and response byte sequences |
 
 ## Status of this document
 
@@ -54,11 +55,10 @@ searching for the next `55 55` and discarding leading garbage.
 
 ### Write flow control
 
-Bitmap row commands (`0x83`, `0x84`, `0x85`) expect no response. Sending all of them as
-write-without-response floods the link and drops packets; sending all of them as
-write-with-response makes printing extremely slow. This integration sends
-write-with-response once every `print_line_batch_size` rows and idles
-`wait_between_print_lines` between rows. Both are user-configurable.
+Bitmap row commands (`0x83`, `0x84`, `0x85`) are sent as write-without-response writes, grouped
+up to the link's reported write size (at most 237 bytes; 20 bytes when it reports no more), with a
+short pacing interval between writes. Printer-level replies are received separately and
+remain part of protocol checkpoints and command exchanges.
 
 ## 2. Packet framing
 

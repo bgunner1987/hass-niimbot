@@ -4,22 +4,21 @@ from __future__ import annotations
 
 import logging
 
-from homeassistant import config_entries
 from homeassistant.components.select import SelectEntity
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers.device_registry import CONNECTION_BLUETOOTH
-from homeassistant.helpers.entity import DeviceInfo
+from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import (
     CoordinatorEntity,
     DataUpdateCoordinator,
 )
-from homeassistant.components import bluetooth
 
-from .const import DOMAIN
+from .ble import require_ble_device
+from .entity import NiimbotBleEntity, NiimbotKeepLastKnown
 from .niimprint import BLEData, NiimbotDevice
+from .types import NiimbotConfigEntry
 from .niimprint.model import (
     AUTO_SHUTDOWN_OPTIONS,
     auto_shutdown_index,
@@ -31,25 +30,26 @@ _LOGGER = logging.getLogger(__name__)
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: config_entries.ConfigEntry,
+    entry: NiimbotConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up Niimbot select entities."""
-    coordinator: DataUpdateCoordinator[BLEData] = hass.data[DOMAIN][entry.entry_id][
-        "coordinator"
-    ]
-    device: NiimbotDevice = hass.data[DOMAIN][entry.entry_id]["device"]
+    coordinator = entry.runtime_data.coordinator
+    device = entry.runtime_data.device
     async_add_entities(
         [NiimbotAutoShutdownSelect(coordinator, coordinator.data, device)]
     )
 
 
 class NiimbotAutoShutdownSelect(
-    CoordinatorEntity[DataUpdateCoordinator[BLEData]], SelectEntity
+    NiimbotBleEntity,
+    NiimbotKeepLastKnown,
+    CoordinatorEntity[DataUpdateCoordinator[BLEData]],
+    SelectEntity,
+    RestoreEntity,
 ):
     """Select for printer auto-shutdown time."""
 
-    _attr_has_entity_name = True
     _attr_translation_key = "auto_shutdown"
     _attr_icon = "mdi:timer-outline"
     _attr_entity_category = EntityCategory.CONFIG
@@ -63,33 +63,29 @@ class NiimbotAutoShutdownSelect(
     ) -> None:
         super().__init__(coordinator)
         self._device = device
-        name = f"{ble_data.name} {ble_data.identifier}"
-        self._attr_unique_id = f"{name}_auto_shutdown"
-        self._attr_device_info = DeviceInfo(
-            connections={(CONNECTION_BLUETOOTH, ble_data.address)},
-            name=name,
-            manufacturer="Niimbot",
-            model=ble_data.model,
-            hw_version=ble_data.hw_version,
-            sw_version=ble_data.sw_version,
-            serial_number=ble_data.serial_number,
-        )
+        self._bind_printer(ble_data, "auto_shutdown")
+
+    def _has_known_value(self) -> bool:
+        return self.current_option is not None
+
+    async def async_added_to_hass(self) -> None:
+        """Load the last stored option for use until the printer reports one."""
+        await super().async_added_to_hass()
+        state = await self.async_get_last_state()
+        option = state.state if state else None
+        if option in self._attr_options and self._accept_restored(option):
+            self._restored_value = option
 
     @property
     def current_option(self) -> str | None:
-        return auto_shutdown_option(self._device.ble_data.autoshutdowntime)
+        live = auto_shutdown_option(self._device.ble_data.autoshutdowntime)
+        return self._restored_value if live is None else live
 
     async def async_select_option(self, option: str) -> None:
         index = auto_shutdown_index(option)
         if index is None:
             raise HomeAssistantError(f"Unknown auto shutdown option: {option}")
-        ble_device = bluetooth.async_ble_device_from_address(
-            self.hass, self._device.address
-        )
-        if ble_device is None:
-            raise HomeAssistantError(
-                f"Could not find printer with address {self._device.address}"
-            )
+        ble_device = require_ble_device(self.hass, self._device.address)
         try:
             data = await self._device.set_auto_shutdown(ble_device, index)
         except Exception as err:

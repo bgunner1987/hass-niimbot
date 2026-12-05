@@ -1,156 +1,51 @@
-# hass-niimbot
-[![HACS](https://img.shields.io/badge/HACS-Custom-41BDF5.svg?logo=home-assistant)](https://hacs.xyz/)
-[![GitHub Release](https://img.shields.io/github/release/eigger/hass-niimbot.svg)](https://github.com/eigger/hass-niimbot/releases)
-[![License](https://img.shields.io/github/license/eigger/hass-niimbot)](https://github.com/eigger/hass-niimbot/blob/main/LICENSE)
-![integration usage](https://img.shields.io/badge/dynamic/json?color=41BDF5&logo=home-assistant&label=integration%20usage&suffix=%20installs&cacheSeconds=15600&url=https://analytics.home-assistant.io/custom_integrations.json&query=%24.niimbot.total)
+<!-- hass-standards:header:start -->
+# Niimbot for Home Assistant
 
-Niimbot Label Printer Home Assistant Integration
+A Home Assistant custom integration that prints labels on Niimbot Bluetooth printers using imagespec layouts.
 
-## Gallery
+**English** | [한국어](README.ko.md)
+
+<!-- hass-standards:badges:start -->
+[![Release](https://img.shields.io/github/v/release/eigger/hass-niimbot?style=flat)](https://github.com/eigger/hass-niimbot/releases)
+[![HACS Default](https://img.shields.io/badge/HACS-Default-41BDF5?style=flat)](#installation)
+[![Home Assistant minimum](https://img.shields.io/badge/HA-%E2%89%A5%202025.1.0-41BDF5?style=flat)](hacs.json)
+[![Tests](https://img.shields.io/github/actions/workflow/status/eigger/hass-niimbot/tests.yml?branch=master&style=flat&label=Tests)](https://github.com/eigger/hass-niimbot/actions/workflows/tests.yml)
+[![Validate](https://img.shields.io/github/actions/workflow/status/eigger/hass-niimbot/validate.yml?branch=master&style=flat&label=Validate)](https://github.com/eigger/hass-niimbot/actions/workflows/validate.yml)
+[![License](https://img.shields.io/github/license/eigger/hass-niimbot?style=flat)](LICENSE)
+[![Downloads](https://img.shields.io/github/downloads/eigger/hass-niimbot/latest/total?style=flat&color=41BDF5&label=Downloads)](https://github.com/eigger/hass-niimbot/releases)
+<!-- hass-standards:badges:end -->
+<!-- hass-standards:header:end -->
 
 | B1 / B1 Pro | B21 Pro | D110 |
-| :---: | :---: | :---: |
-| <img src="https://raw.githubusercontent.com/eigger/hass-niimbot/master/docs/images/b1.jpg" width="300" alt="B1 / B1 Pro"> | <img src="https://raw.githubusercontent.com/eigger/hass-niimbot/master/docs/images/b21pro.jpg" width="370" alt="B21 Pro"> | <img src="https://raw.githubusercontent.com/eigger/hass-niimbot/master/docs/images/d110.jpg" width="300" alt="D110"> |
+|---|---|---|
+| <img src="docs/images/b1.jpg" width="280" alt="B1 / B1 Pro"> | <img src="docs/images/b21pro.jpg" width="280" alt="B21 Pro"> | <img src="docs/images/d110.jpg" width="280" alt="D110"> |
 
-> [!IMPORTANT]
->
-> For all NIIMBOT users using Bluetooth proxies:
-> Please update your proxy devices to **ESPHome 2025.11.2 or later**.
->
-> **Benefits of updating:**
-> - Much faster printing (almost instant)
-> - Greatly improved reliability
-> - Reduced delays thanks to improved internal GATT handling
+## Requirements
 
-## Feedback & Support
-
-- Found a bug? [Open an issue](https://github.com/eigger/hass-niimbot/issues)
-- Questions or ideas? [Join the discussion](https://github.com/eigger/hass-niimbot/discussions)
-
----
-
-[Stash](https://github.com/eigger/stash) can print labels via this Home Assistant integration.
-
-## Supported Models
-
-| Model | Status |
-|-------|--------|
-| B1 | confirmed |
-| B1 Pro | confirmed |
-| B2 Pro | confirmed |
-| B21 Pro | confirmed |
-| D110 | confirmed |
-| Other models with Bluetooth | may work |
+- **Home Assistant:** 2025.1.0 or later.
+- **Python:** 3.13 or later for the existing runtime dependencies. Home Assistant 2025.1 installations using Python 3.12 need a compatible runtime.
+- **Bluetooth:** A connectable Home Assistant Bluetooth adapter or an active ESPHome Bluetooth proxy.
+- **Device:** A supported Niimbot BLE printer.
 
 ## Installation
 
-1. Install with HACS (custom repository required), or copy this repo into `custom_components/niimbot`.
-2. Restart Home Assistant.
-3. Go to **Settings** → **Integrations** and add **Niimbot**.
-4. Select a discovered printer from the list.
+<!-- hass-standards:installation:start -->
+[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=eigger&repository=hass-niimbot)
+<!-- hass-standards:installation:end -->
 
-## Important Notice
+1. Click the badge above to open the repository in Marketplace.
+2. If you need to add it yourself, go to **Settings → Marketplace → Add from link** and enter <https://github.com/eigger/hass-niimbot>. Connect GitHub if prompted.
+3. Select **Install**. Restart Home Assistant if prompted, then continue to [Configuration](#configuration).
 
-It is **strongly recommended to use a Bluetooth proxy** instead of a built-in Bluetooth adapter for more stable connections and better range.
+## Configuration
 
-> [!TIP]
-> Hardware recommendations: [Great ESP32 Board for an ESPHome Bluetooth Proxy](https://community.home-assistant.io/t/great-esp32-board-for-an-esphome-bluetooth-proxy/916767/31)
+Turn the printer on, wake it and disconnect the NIIMBOT phone app. Select **Settings → Devices & services → Add integration → Niimbot** and choose a discovered printer.
 
-When using a proxy, keep the scan interval reasonable. Example ESPHome config:
+See [Bluetooth proxy setup](https://github.com/eigger/blesession/blob/main/docs/bluetooth.md), [Niimbot setup](docs/setup.md#bluetooth-connection) and [troubleshooting](docs/troubleshooting.md).
 
-```yaml
-esp32_ble_tracker:
-  scan_parameters:
-    active: true
+## Quick start
 
-bluetooth_proxy:
-  active: true
-```
-
-## Options
-
-Configure via **Settings** → **Devices & Services** → **Niimbot** → **Configure**:
-
-| Option | Default | Range | Description |
-|--------|---------|-------|-------------|
-| **Scan Interval** | 600 | 10–9999 s | How often to poll printer status |
-| **Wait Between Each Print Line** | 10 | 0–1000 ms | Delay between each line sent to the printer |
-| **Confirm Every Nth Print Line** | 16 | 1–512 | Confirm every N lines (higher = faster, less reliable) |
-| **Keep Connection** | Off | On/Off | Keep the BLE link open between polls and prints |
-
-Connection beep is a **Connection Sound** switch entity (not an option). Auto shutdown is an **Auto Shutdown** select entity.
-
-> [!TIP]
-> Defaults already favour speed. If prints fail or look corrupted, raise wait / lower confirm interval. See [Increasing print speed](#increasing-print-speed).
-
----
-
-## Entities
-
-| Platform | Entity | Notes |
-|----------|--------|-------|
-| Sensor | Battery | Prefer heartbeat; PrinterInfo charge bucket as fallback |
-| Sensor | Labels Remaining / Used / Total, Consumable Usage, Label SKU | Label RFID models only |
-| Sensor | Ribbon Remaining / Used / Total, Ribbon Usage, Ribbon SKU | Ribbon RFID models only |
-| Sensor | Label Type | PrinterInfo, overridden by RFID tag type when present |
-| Sensor | Print Progress / Print Duration | Live during `niimbot.print` |
-| Sensor | Last Error, Print Density, Print Speed, Protocol Version, Colour Support, Print Area | Diagnostic (some disabled by default) |
-| Binary sensor | Cover | Label bay cover — Open / Closed |
-| Binary sensor | Paper | Loaded / Empty |
-| Binary sensor | RFID | Tag readable / not readable |
-| Binary sensor | Connection | BLE connectivity |
-| Select | Auto Shutdown | Typical 15 / 30 / 45–60 / 60–never (model-dependent) |
-| Switch | Connection Sound | Bluetooth connect beep |
-| Image | Last Label Made | Updated on every print or preview |
-
----
-
-## Payload & rendering (`imagespec`)
-
-From version 2.0.0, labels are rendered with **[imagespec](https://github.com/eigger/imagespec)** — a declarative YAML/JSON list of drawing elements that becomes a bitmap sent to the printer.
-
-**Documentation (maintained in imagespec, not duplicated here):**
-
-| Topic | Link |
-|-------|------|
-| Element examples with preview images | [imagespec/docs/elements.md](https://github.com/eigger/imagespec/blob/main/docs/elements.md) |
-| All element fields & defaults | [imagespec README — Element Reference](https://github.com/eigger/imagespec#elements-reference) |
-| Layout, palette, LLM authoring guide | [imagespec/docs/authoring.md](https://github.com/eigger/imagespec/blob/main/docs/authoring.md) |
-| Dithering (per-element only) | [imagespec/docs/dithering.md](https://github.com/eigger/imagespec/blob/main/docs/dithering.md) |
-
-**Niimbot-specific behaviour:**
-
-- **Palette:** black & white only. Off-palette colors (e.g. `red`, `orange`) are quantized to the nearest supported color.
-- **Rotation:** `rotate: 90/180/270` rotates the drawing and **swaps output width/height** (label-printer mode).
-- **Default font:** `ppb.ttf` in `custom_components/niimbot/fonts/`. Custom fonts also work from `www/fonts/`.
-- **`plot` element:** reads history from Home Assistant **Recorder**.
-- **Dithering:** not a service option. Put `dither` on **photos and charts** in the payload — `dlimg`, `pie`, `diagram`, `plot`, `sparkline`, `progress_bar`, `gauge` — when they use off-palette colors. Leave text/QR/barcodes without `dither`. See [dithering.md](https://github.com/eigger/imagespec/blob/main/docs/dithering.md).
-- **Layout:** prefer `row` / `column` / `stack` for stacked content instead of hand-calculated coordinates.
-
----
-
-## Service: `niimbot.print`
-
-### Parameters
-
-| Parameter | Required | Default | Description |
-|-----------|----------|---------|-------------|
-| `payload` | yes | — | List of [imagespec elements](https://github.com/eigger/imagespec/blob/main/docs/elements.md) |
-| `rotate` | no | `0` | `0`, `90`, `180`, or `270` |
-| `width` | no | `400` | Label width in pixels (10–1600) |
-| `height` | no | `240` | Label height in pixels (10–1600) |
-| `density` | no | `3` | Print density (model range, typically 1–5; some up to 20) |
-| `label_type` | no | `1` | Paper type code (`1` WithGaps, `2` Black, `3` Continuous, …) |
-| `copies` | no | `1` | Number of copies in one print job |
-| `wait_between_print_lines` | no | device option | Seconds between lines (device default **10 ms**) |
-| `print_line_batch_size` | no | device option | Lines per batch before confirmation (device default **16**) |
-| `preview` | no | `false` | Render only; do not send to the printer |
-
-Use `response_variable` in scripts to receive the generated image as a `data:` URL when `preview: true`.
-
-There is also **`niimbot.refresh_info`** to re-read cached printer settings (density, label type, auto shutdown, battery bucket, protocol/area).
-
-### Basic example
+Enable **Fetch Label Info Online** in the integration options to automatically use the loaded label's size after a successful lookup. Run this from **Developer tools → Actions** and replace the target with your printer:
 
 ```yaml
 action: niimbot.print
@@ -160,273 +55,64 @@ data:
   payload:
     - type: text
       value: Hello World!
-      font: ppb.ttf
       x: 10
       y: 10
-      size: 40
-    - type: qrcode
-      data: "https://www.home-assistant.io"
-      x: 280
-      y: 10
-      width: 80
-      height: 80
-  width: 400
-  height: 240
-```
-
-### Per-element dither (photos / charts)
-
-Do **not** dither the whole label. Add `dither` on chart/media elements that use
-off-palette colors (`dlimg`, `pie`, `diagram`, `plot`, `sparkline`,
-`progress_bar`, `gauge`):
-
-```yaml
-action: niimbot.print
-target:
-  device_id: <your device>
-data:
-  payload:
-    - type: text
-      value: Product
-      x: 10
-      y: 8
       size: 28
-    - type: dlimg
-      url: "https://example.com/photo.jpg"
-      x: 10
-      y: 40
-      xsize: 120
-      ysize: 90
-      dither: floyd
-    - type: pie
-      x: 150
-      y: 40
-      radius: 40
-      values: "A,40,orange;B,60,blue"
-      dither: atkinson
-    - type: diagram
-      x: 250
-      y: 40
-      width: 130
-      height: 90
-      bars:
-        values: "Mon,10;Tue,25;Wed,15;Thu,30"
-        color: orange
-      dither: bayer8
 ```
 
-### Model-specific sizes
+See [payload guide](docs/payload.md) and [examples](examples/README.md) for more print and automation recipes. See [Actions](docs/actions.md) for parameters and [imagespec's element reference](https://github.com/eigger/imagespec/blob/main/docs/elements.md) for payload syntax.
 
-**D110** (small label, often rotated):
+<a name="ai-agents-mcp"></a>
 
-```yaml
-action: niimbot.print
-target:
-  device_id: <your device>
-data:
-  payload:
-    - type: text
-      value: "Hello World!"
-      font: ppb.ttf
-      x: 10
-      y: 10
-      size: 30
-  rotate: 90
-  width: 240
-  height: 96
-```
+## AI agents / MCP
 
-**B21 Pro** (large label, high density):
+The integration registers a **Niimbot** LLM API, so an AI agent can see your label printers, design a label and preview it. Enable it in either place:
 
-```yaml
-action: niimbot.print
-target:
-  area_id: kitchen
-data:
-  payload:
-    - type: rectangle
-      x_start: 0
-      x_end: 584
-      y_start: 0
-      y_end: 354
-      fill: black
-  width: 584
-  height: 354
-  density: 5
-```
+- **Assist:** Settings > Voice assistants > your assistant > *Control Home Assistant* > add **Niimbot**.
+- **MCP Server:** add the [Model Context Protocol Server](https://www.home-assistant.io/integrations/mcp_server/) integration and select **Niimbot** as an exposed API (the API-specific endpoint is `/api/mcp/niimbot`).
 
-### Preview without printing
+Tools: `list_printers` (printers, label size, supplies, battery, last error), `get_payload_guide` (the element reference for 1-bit black and white labels) and `print_label`.
 
-Use **`preview: true`** while designing labels so nothing is sent to the printer. The **[Niimbot Payload Layout Editor](https://eigger.github.io/Niimbot_Payload_Editor.html)** can generate YAML via drag-and-drop — paste the result here and preview first.
+- **Administrators only.** Every tool checks that the caller is an active administrator.
+- **Preview first.** `print_label` renders only and returns the picture by default (`preview=true`). Nothing is printed until the agent repeats the call with `preview=false`.
+- **Printing is opt-in per printer.** Printing consumes labels and cannot be undone, so *Allow AI printing* (Settings > Devices & services > Niimbot > Configure) is **off** by default. While it is off an agent can still list printers and preview.
+- **Limits.** At most 3 copies per call, one print per printer every 30 s (one preview every 5 s). A label wider than the printhead is refused before the printer is contacted.
+- **Untrusted payloads.** What an agent writes is rendered in a resource-limited child process with a reduced element set (everything except `plot`), no local files and only public `https` images.
 
-```yaml
-action: niimbot.print
-target:
-  device_id: <your device>
-data:
-  preview: true
-  payload:
-    - type: text
-      value: Preview Test
-      x: 10
-      y: 10
-      size: 30
-  width: 400
-  height: 240
-```
+<a name="important-limits"></a>
 
-Every print or preview updates `image.<device>_last_label_made` (disable in entity settings if unwanted).
+## Important limitations
 
----
+B1, B1 Pro, B2 Pro, B21 Pro and D110 are the representative verified models; other models and firmware may behave differently. See [model settings and label sizing](docs/label-sizing.md) and the [full device reference](docs/devices.md).
 
-## Script: multiline address label
+Online label lookup is optional and off by default. When enabled, only the label product barcode is sent to NIIMBOT's catalogue. If lookup fails, specify dimensions explicitly: the legacy `400×240` px fallback does not fit every roll. A reported BLE success does not verify physical print quality.
 
-`new_multiline` with `fit: true` shrinks text to fit the label box — useful for shipping addresses:
+<a name="documentation-and-support"></a>
 
-```yaml
-alias: Print label with multiple lines of text
-fields:
-  contents:
-    selector:
-      text:
-        multiline: true
-    name: Contents
-    required: true
-sequence:
-  - action: niimbot.print
-    target:
-      area_id: kitchen
-    data:
-      payload:
-        - type: new_multiline
-          x: 0
-          y: 20
-          size: 100
-          width: 520
-          height: 300
-          fit: true
-          font: rbm.ttf
-          value: "{{ contents }}"
-      width: 584
-      height: 350
-      density: 5
-```
+## Documentation
 
-See [`new_multiline` in imagespec](https://github.com/eigger/imagespec/blob/main/docs/elements.md#new_multiline) for `fit_width`, `fit_height`, and spacing options.
+- [Documentation index](docs/README.md)
+- [Setup and options](docs/setup.md)
+- [Troubleshooting](docs/troubleshooting.md) ([한국어](docs/ko/troubleshooting.md))
+- [Development and tests](CONTRIBUTING.md)
 
----
+<!-- hass-standards:support:start -->
+## Support
 
-## Increasing print speed
+- [Issues](https://github.com/eigger/hass-niimbot/issues): Report bugs or request features.
+- [Discussions](https://github.com/eigger/hass-niimbot/discussions): Ask questions and share your experience.
+<!-- hass-standards:support:end -->
 
-The printer receives data line by line. Over Bluetooth proxies, waiting for a response on every line adds up — especially on dense labels. From **3.0.0** the integration defaults are already **10 ms** wait and confirm every **16** lines, plus indexed/empty-row packing and mid-transfer checkpoints.
+<!-- hass-standards:related-projects:start -->
+## Related Projects
 
-Tune per call if needed:
+- [imagespec](https://github.com/eigger/imagespec): payload renderer and element reference
+- [niimblue](https://github.com/MultiMote/niimblue): Niimbot protocol implementation
+- [Stash](https://github.com/eigger/stash): inventory manager with Niimbot printing support
+<!-- hass-standards:related-projects:end -->
 
-```yaml
-action: niimbot.print
-target:
-  device_id: <your device>
-data:
-  payload:
-    - type: rectangle
-      x_start: 0
-      x_end: 10
-      y_start: 0
-      y_end: 600
-      fill: black
-  width: 584
-  height: 350
-  density: 5
-  wait_between_print_lines: 0.01
-  print_line_batch_size: 16
-```
+<!-- hass-standards:license:start -->
+## License
 
-Persist working values in **Configure** (`wait_between_print_lines × 1000` → ms for **Wait Between Each Print Line**). Enabling **Keep Connection** also cuts reconnect overhead between jobs.
-
-Anecdotally, B21 Pro on a busy network is reliable at 10 ms wait and batch size 16. Report what works for your setup in [issues](https://github.com/eigger/hass-niimbot/issues).
-
----
-
-## Preview on a dashboard
-
-With `preview: true` and `response_variable`, a script can save the rendered image to disk and show it on a dashboard camera card.
-
-1. Add to `configuration.yaml`:
-
-```yaml
-shell_command:
-  update_label: >-
-    bash -c 'set -o pipefail; echo "$0" | cut -d, -f2 | base64 -d >/config/www/label.png' {{ image_data }}
-```
-
-2. Add a **Local file** camera pointing at `/config/www/label.png`.
-
-3. Script to preview and update the file:
-
-```yaml
-alias: Iterate on a label
-fields:
-  payload:
-    selector:
-      object: {}
-    name: Payload
-sequence:
-  - action: niimbot.print
-    target:
-      device_id: <your device id>
-    data:
-      payload: "{{ payload }}"
-      width: 584
-      height: 350
-      density: 5
-      preview: true
-    response_variable: previewed
-  - action: shell_command.update_label
-    data:
-      image_data: "{{ previewed.image }}"
-```
-
----
-
-## Tools
-
-**[Niimbot Payload Layout Editor](https://eigger.github.io/Niimbot_Payload_Editor.html)** — drag-and-drop layout designer; exports YAML for `niimbot.print`.
-
----
-
-## Examples
-
-| Example | Description |
-|---------|-------------|
-| [examples/grocy/README.md](examples/grocy/README.md) | Print a Grocy product label via webhook |
-
----
-
-## Protocol documentation
-
-Reverse-engineered reference for the printers' BLE protocol.
-
-| Document | Contents |
-|----------|----------|
-| [docs/protocol.md](docs/protocol.md) | Transport, packet framing, full command ID tables, error codes |
-| [docs/device-info.md](docs/device-info.md) | Connect handshake, printer info fields, heartbeat variants, print status |
-| [docs/printing.md](docs/printing.md) | Image encoding, page setup, per-generation print sequences, completion detection |
-| [docs/rfid.md](docs/rfid.md) | Reading consumable info from label / ribbon RFID tags |
-| [docs/devices.md](docs/devices.md) | Model IDs, DPI, print widths, density ranges and RFID class per model |
-| [docs/app-gap-analysis.md](docs/app-gap-analysis.md) | What the official app does that this integration does not, and why some of it is deliberately out of scope |
-| [docs/improvement-plan.md](docs/improvement-plan.md) | Open work, with what shipped in 3.0.0 recorded for context |
-| [docs/work-plan.md](docs/work-plan.md) | Task orders for that open work — files, changes, tests, acceptance criteria |
-
----
-
-## Custom fonts
-
-Place `.ttf` files in `custom_components/niimbot/fonts/` or `config/www/fonts/` and reference by filename (e.g. `ppb.ttf`, `rbm.ttf`).
-
----
-
-## References
-
-- [imagespec](https://github.com/eigger/imagespec) — rendering engine
-- [MultiMote/niimblue](https://github.com/MultiMote/niimblue)
-- [OpenEPaperLink](https://github.com/OpenEPaperLink/Home_Assistant_Integration)
+Released under the [MIT License](LICENSE).
+<!-- hass-standards:license:end -->

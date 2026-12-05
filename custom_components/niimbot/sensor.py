@@ -1,14 +1,15 @@
 """Support for niimbot ble sensors."""
 
 import logging
+from collections.abc import Callable
 from datetime import timedelta
 
 from .niimprint import NiimbotDevice, BLEData
 
-from homeassistant import config_entries
 from homeassistant.components.sensor import (
     SensorDeviceClass,
     SensorStateClass,
+    RestoreSensor,
     SensorEntity,
     SensorEntityDescription,
 )
@@ -19,8 +20,6 @@ from homeassistant.const import (
     UnitOfTime,
 )
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers.device_registry import CONNECTION_BLUETOOTH
-from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.typing import StateType
 from homeassistant.helpers.update_coordinator import (
@@ -32,8 +31,10 @@ from homeassistant.helpers.event import async_track_time_interval
 from .const import (
     CONF_USE_CLOUD_LABEL_INFO,
     DEFAULT_USE_CLOUD_LABEL_INFO,
-    DOMAIN,
 )
+from .entity import NiimbotBleEntity, NiimbotKeepLastKnown
+from .types import NiimbotConfigEntry
+
 _LOGGER = logging.getLogger(__name__)
 
 SENSORS_MAPPING_TEMPLATE: dict[str, SensorEntityDescription] = {
@@ -226,29 +227,14 @@ CLOUD_LABEL_INFO_DESCRIPTION = SensorEntityDescription(
 )
 
 
-def _device_info(ble_data: BLEData) -> DeviceInfo:
-    name = f"{ble_data.name} {ble_data.identifier}"
-    return DeviceInfo(
-        connections={(CONNECTION_BLUETOOTH, ble_data.address)},
-        name=name,
-        manufacturer="Niimbot",
-        model=ble_data.model,
-        hw_version=ble_data.hw_version,
-        sw_version=ble_data.sw_version,
-        serial_number=ble_data.serial_number,
-    )
-
-
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: config_entries.ConfigEntry,
+    entry: NiimbotConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up the Niimbot BLE sensors."""
-    coordinator: DataUpdateCoordinator[BLEData] = hass.data[DOMAIN][entry.entry_id][
-        "coordinator"
-    ]
-    device: NiimbotDevice = hass.data[DOMAIN][entry.entry_id]["device"]
+    coordinator = entry.runtime_data.coordinator
+    device = entry.runtime_data.device
 
     sensors_mapping = SENSORS_MAPPING_TEMPLATE.copy()
     entities: list[SensorEntity] = []
@@ -264,9 +250,7 @@ async def async_setup_entry(
             )
         elif key == "battery":
             entities.append(
-                NiimbotBatterySensor(
-                    coordinator, coordinator.data, description, device
-                )
+                NiimbotBatterySensor(coordinator, coordinator.data, description, device)
             )
         else:
             entities.append(NiimbotSensor(coordinator, coordinator.data, description))
@@ -274,6 +258,8 @@ async def async_setup_entry(
 
     entities.append(NiimbotPrintDurationSensor(coordinator, coordinator.data, device))
     entities.append(NiimbotPrintProgressSensor(coordinator, coordinator.data, device))
+    entities.append(NiimbotLastFailureSensor(coordinator, coordinator.data, device))
+    entities.append(NiimbotErrorCountSensor(coordinator, coordinator.data, device))
 
     def _add_rfid_entities() -> list[SensorEntity]:
         added: list[SensorEntity] = []
@@ -310,7 +296,7 @@ async def async_setup_entry(
                 continue
             if key in coordinator.data.sensors:
                 added.append(
-                    NiimbotSensor(coordinator, coordinator.data, description)
+                    NiimbotLiveSensor(coordinator, coordinator.data, description)
                 )
                 created_keys.add(key)
         return added
@@ -364,13 +350,11 @@ async def async_setup_entry(
 
             if new_entities:
                 async_add_entities(new_entities)
-            label_done = (
-                "labels_remaining" in created_keys
-                or (meta is not None and not device.supports_label_rfid())
+            label_done = "labels_remaining" in created_keys or (
+                meta is not None and not device.supports_label_rfid()
             )
-            ribbon_done = (
-                "ribbon_remaining" in created_keys
-                or (meta is not None and not device.supports_ribbon_rfid())
+            ribbon_done = "ribbon_remaining" in created_keys or (
+                meta is not None and not device.supports_ribbon_rfid()
             )
             adv2_done = all(
                 k in created_keys for k in ADVANCED2_SENSOR_DESCRIPTIONS
@@ -381,10 +365,24 @@ async def async_setup_entry(
         unsub = coordinator.async_add_listener(_on_coordinator_update)
 
 
-class NiimbotSensor(CoordinatorEntity[DataUpdateCoordinator[BLEData]], SensorEntity):
-    """Niimbot BLE sensors for the device."""
+class NiimbotSensor(
+    NiimbotBleEntity,
+    NiimbotKeepLastKnown,
+    CoordinatorEntity[DataUpdateCoordinator[BLEData]],
+    RestoreSensor,
+):
+    """Niimbot BLE sensors for the device.
 
-    _attr_has_entity_name = True
+    Keeps its last known value (stays available) while the printer is
+    unreachable. Subclasses with live state override ``_has_known_value``.
+    """
+
+    # Restore the value stored before a restart. Subclasses whose value is
+    # tied to attributes that are not restored turn this off.
+    _restore_value = True
+
+    def _has_known_value(self) -> bool:
+        return self.native_value is not None
 
     def __init__(
         self,
@@ -395,18 +393,43 @@ class NiimbotSensor(CoordinatorEntity[DataUpdateCoordinator[BLEData]], SensorEnt
         """Populate the niimbot entity with relevant data."""
         super().__init__(coordinator)
         self.entity_description = entity_description
+        self._bind_printer(ble_data, entity_description.key)
 
-        name = f"{ble_data.name} {ble_data.identifier}"
-        self._attr_unique_id = f"{name}_{entity_description.key}"
-        self._attr_device_info = _device_info(ble_data)
+    async def async_added_to_hass(self) -> None:
+        """Load the last stored value for use until the printer reports one."""
+        await super().async_added_to_hass()
+        if not self._restore_value:
+            return
+        if (data := await self.async_get_last_sensor_data()) is None:
+            return
+        if self._accept_restored(data.native_value):
+            self._restored_value = data.native_value
 
-    @property
-    def native_value(self) -> StateType:
-        """Return the value reported by the sensor."""
+    def _live_value(self) -> StateType:
+        """Return the value reported by the printer, if any."""
         try:
             return self.coordinator.data.sensors[self.entity_description.key]
         except KeyError:
             return None
+
+    @property
+    def native_value(self) -> StateType:
+        """Return the live value, else the one restored after a restart."""
+        value = self._live_value()
+        return self._restored_value if value is None else value
+
+
+class NiimbotLiveSensor(NiimbotSensor):
+    """Sensor for state that can change while the printer is off.
+
+    Follows the coordinator: unavailable when the last poll failed. Never
+    restored, an old value would be wrong.
+    """
+
+    _restore_value = False
+
+    def _has_known_value(self) -> bool:
+        return False
 
 
 class NiimbotBatterySensor(NiimbotSensor):
@@ -459,17 +482,25 @@ class NiimbotLastErrorSensor(NiimbotSensor):
     def _handle_error_update(self) -> None:
         self.async_write_ha_state()
 
-    @property
-    def native_value(self) -> StateType:
+    def _live_value(self) -> StateType:
         return self._device.last_error or self.coordinator.data.sensors.get(
             "last_error"
         )
 
     @property
     def extra_state_attributes(self) -> dict | None:
-        if self._device.last_error_time is None:
-            return None
-        return {"timestamp": self._device.last_error_time}
+        """Printer error code plus the BLE session that produced it.
+
+        The session breakdown (failed stage, radio, per-stage timings,
+        likely_cause) is kept until the next print error, so a later status
+        poll does not replace it.
+        """
+        attrs: dict = {}
+        if self._device.last_error_time is not None:
+            attrs["timestamp"] = self._device.last_error_time
+        if self._device.last_error_report:
+            attrs.update(self._device.last_error_report)
+        return attrs or None
 
 
 class NiimbotRfidSensor(NiimbotSensor):
@@ -496,7 +527,13 @@ class NiimbotRfidSensor(NiimbotSensor):
 
 
 class NiimbotCloudLabelInfoSensor(NiimbotSensor):
-    """Cloud catalogue lookup result (status + request time)."""
+    """Cloud catalogue lookup result (status + request time).
+
+    Not restored: the value is meaningless without its attributes (status,
+    request time) and it is only produced right after a label read.
+    """
+
+    _restore_value = False
 
     def __init__(
         self,
@@ -548,11 +585,13 @@ class NiimbotRibbonRfidSensor(NiimbotSensor):
 
 
 class NiimbotPrintDurationSensor(
-    CoordinatorEntity[DataUpdateCoordinator[BLEData]], SensorEntity
+    NiimbotBleEntity,
+    NiimbotKeepLastKnown,
+    CoordinatorEntity[DataUpdateCoordinator[BLEData]],
+    SensorEntity,
 ):
     """Niimbot print duration sensor."""
 
-    _attr_has_entity_name = True
     _attr_translation_key = "print_duration"
     _attr_native_unit_of_measurement = UnitOfTime.SECONDS
     _attr_device_class = SensorDeviceClass.DURATION
@@ -570,10 +609,7 @@ class NiimbotPrintDurationSensor(
 
         self._device = device
         self._unsub_timer = None
-
-        name = f"{ble_data.name} {ble_data.identifier}"
-        self._attr_unique_id = f"{name}_print_duration"
-        self._attr_device_info = _device_info(ble_data)
+        self._bind_printer(ble_data, "print_duration")
 
     async def async_added_to_hass(self) -> None:
         """Register callback when entity is added."""
@@ -615,6 +651,10 @@ class NiimbotPrintDurationSensor(
             self._stop_timer()
         self.async_write_ha_state()
 
+    def _has_known_value(self) -> bool:
+        # The last job's report lives in memory, not on the printer.
+        return True
+
     @property
     def native_value(self) -> float:
         """Return the print duration in seconds."""
@@ -622,22 +662,30 @@ class NiimbotPrintDurationSensor(
 
     @property
     def extra_state_attributes(self) -> dict:
-        """Return extra state attributes."""
+        """Elapsed time, plus the last print's BLE session breakdown.
+
+        The breakdown (outcome, radio, per-stage timings such as connect_s /
+        transfer_s / finish_s, and likely_cause on failure) is omitted while a
+        job is running so the ticking state is not paired with the previous job.
+        """
         duration = self._device.print_duration
         minutes = int(duration // 60)
         seconds = int(duration % 60)
-        return {
+        attrs: dict = {
             "formatted": f"{minutes:02d}:{seconds:01d}",
             "is_printing": self._device.is_printing,
         }
+        report = self._device.reports.of("print")
+        if not self._device.is_printing and report:
+            attrs.update(report)
+        return attrs
 
 
 class NiimbotPrintProgressSensor(
-    CoordinatorEntity[DataUpdateCoordinator[BLEData]], SensorEntity
+    NiimbotBleEntity, CoordinatorEntity[DataUpdateCoordinator[BLEData]], SensorEntity
 ):
     """Live print progress percentage from GET_PRINT_STATUS polls."""
 
-    _attr_has_entity_name = True
     _attr_translation_key = "print_progress"
     _attr_native_unit_of_measurement = PERCENTAGE
     _attr_state_class = SensorStateClass.MEASUREMENT
@@ -652,9 +700,7 @@ class NiimbotPrintProgressSensor(
     ) -> None:
         super().__init__(coordinator)
         self._device = device
-        name = f"{ble_data.name} {ble_data.identifier}"
-        self._attr_unique_id = f"{name}_print_progress"
-        self._attr_device_info = _device_info(ble_data)
+        self._bind_printer(ble_data, "print_progress")
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
@@ -680,3 +726,116 @@ class NiimbotPrintProgressSensor(
             "page_feed_progress": self._device.print_page_feed_progress,
             "is_printing": self._device.is_printing,
         }
+
+
+class NiimbotLastFailureSensor(
+    NiimbotBleEntity,
+    NiimbotKeepLastKnown,
+    CoordinatorEntity[DataUpdateCoordinator[BLEData]],
+    SensorEntity,
+):
+    """When a BLE session last failed, with that session's breakdown.
+
+    The attributes are the same keys as Print Duration's report, kept until
+    the next failure so a later success does not erase them. A status poll
+    that never connects is left out: the printer is often asleep, and counting
+    it would replace the last real failure on every scan.
+    """
+
+    _attr_translation_key = "last_failure"
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _attr_icon = "mdi:clock-alert-outline"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(
+        self,
+        coordinator: DataUpdateCoordinator[BLEData],
+        ble_data: BLEData,
+        device: NiimbotDevice,
+    ) -> None:
+        super().__init__(coordinator)
+        self._device = device
+        self._bind_printer(ble_data, "last_failure")
+        self._remove_session_listener: Callable[[], None] = lambda: None
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self._remove_session_listener = self._device.reports.add_listener(
+            self._handle_session_update
+        )
+
+    async def async_will_remove_from_hass(self) -> None:
+        await super().async_will_remove_from_hass()
+        self._remove_session_listener()
+
+    @callback
+    def _handle_session_update(self) -> None:
+        self.async_write_ha_state()
+
+    def _has_known_value(self) -> bool:
+        # Session reports live in memory, not on the printer.
+        return True
+
+    @property
+    def native_value(self):
+        return self._device.reports.last_failure_at
+
+    @property
+    def extra_state_attributes(self) -> dict | None:
+        """The breakdown of the session that failed at this time.
+
+        ``reports.last_failure`` is kept until the next counted failure. A
+        later successful print replaces ``reports.of("print")`` only.
+        """
+        return self._device.reports.last_failure
+
+
+class NiimbotErrorCountSensor(
+    NiimbotBleEntity,
+    NiimbotKeepLastKnown,
+    CoordinatorEntity[DataUpdateCoordinator[BLEData]],
+    SensorEntity,
+):
+    """How many BLE sessions have failed since this entry was loaded.
+
+    The count starts over on every reload, so it is not a long-term statistic.
+    A status poll that fails before the link is up is not counted. A print
+    failure, or a poll that connected and then failed, is.
+    """
+
+    _attr_translation_key = "error_count"
+    _attr_icon = "mdi:alert-circle-outline"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(
+        self,
+        coordinator: DataUpdateCoordinator[BLEData],
+        ble_data: BLEData,
+        device: NiimbotDevice,
+    ) -> None:
+        super().__init__(coordinator)
+        self._device = device
+        self._bind_printer(ble_data, "error_count")
+        self._remove_session_listener: Callable[[], None] = lambda: None
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self._remove_session_listener = self._device.reports.add_listener(
+            self._handle_session_update
+        )
+
+    async def async_will_remove_from_hass(self) -> None:
+        await super().async_will_remove_from_hass()
+        self._remove_session_listener()
+
+    @callback
+    def _handle_session_update(self) -> None:
+        self.async_write_ha_state()
+
+    def _has_known_value(self) -> bool:
+        # Session reports live in memory, not on the printer.
+        return True
+
+    @property
+    def native_value(self) -> int:
+        return self._device.reports.failures

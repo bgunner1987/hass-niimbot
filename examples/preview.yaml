@@ -1,0 +1,12 @@
+# Enable Fetch Label Info Online to use the loaded label's size after lookup.
+action: niimbot.print
+target:
+  device_id: <your device>
+data:
+  preview: true
+  payload:
+    - type: text
+      value: Preview Test
+      x: 10
+      y: 10
+      size: 30

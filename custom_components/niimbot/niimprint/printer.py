@@ -1,20 +1,29 @@
 import abc
 import enum
 import logging
-import math
 import struct
 import time
-from asyncio import Event, sleep, wait_for
+import warnings
+from asyncio import CancelledError, sleep
 from collections.abc import Callable
 from typing import Any, TypeVar
 
 from bleak import BleakClient, BleakError
+from blesession import (
+    WRITE_TIMEOUT_S,
+    DeviceError,
+    GattMismatch,
+    Notifications,
+    characteristic_or_raise,
+    guarded_write,
+)
 from PIL import Image, ImageOps
 
 from .model import (
     PrinterModel,
     PrintGeneration,
     default_label_type_code,
+    density_range,
     get_printer_meta_by_model,
     get_supported_label_type_codes,
 )
@@ -33,31 +42,47 @@ PAGE_INDEX_CMD = 0xE0
 PRINTER_CHECK_LINE_RESP = 0xD3
 PRINTER_STATUS_DATA_RESP = 0xB5
 
-# Adaptive flow control — tune batch size based on observed BLE ACK round-trip latency.
-# Only the batch size is adapted; wait_between_print_lines is user-controlled and left alone.
-# Thresholds are calibrated against pure write-with-response latency (measured before the
-# user-configured inter-row sleep, which is excluded from the signal).
-# Typical BLE write-with-response on a good 4.2+ link: 5–15 ms.
-# FAST_THRESHOLD: below this the link has headroom → widen the batch.
-# SLOW_THRESHOLD: above this ACKs are delayed by congestion → back off.
-ADAPTIVE_FAST_THRESHOLD = 0.012  # s (12 ms)
-ADAPTIVE_SLOW_THRESHOLD = 0.030  # s (30 ms)
-ADAPTIVE_EMA_ALPHA = 0.2         # EMA smoothing factor (higher = more reactive)
-
-
-class BleakCharacteristicMissing(BleakError):
-    """Raised when a characteristic is missing from a service."""
-
-
-class BleakServiceMissing(BleakError):
-    """Raised when a service is missing."""
+# Without a larger write size, BLE image data uses no-response writes in short
+# chunks, paced between writes (see BLE_COALESCE_MAX for links that allow more).
+BLE_WRITE_CHUNK_SIZE = 20
+BLE_WRITE_CHUNK_DELAY = 0.004
+# Row packets are coalesced into writes of up to the size the link reports for the
+# printer characteristic (the MTU less the 3-byte ATT header), capped here. 237 is
+# what ESPHome proxies reported with a B1 and a D110, the sizes the 12 ms pause below
+# was measured at; larger writes are unmeasured, so they are not used.
+BLE_COALESCE_MAX = 237
+# Pause after each coalesced write; 4 ms lost rows through ESPHome proxies (#156).
+BLE_COALESCED_WRITE_DELAY = 0.012
 
 
 SERVICE_UUID = "e7810a71-73ae-499d-8c15-faa9aef0c3f2"
 CHARACTERISTIC_UUID = "bef8d6c9-9c21-4c9e-b632-bd58c1009f9f"
 
 # niimblue: models where lidClosed state is inverted
-INVERTED_LID_MODELS = [512, 514, 513, 2304, 1792, 3584, 5120, 2560, 3840, 4352, 272, 273, 274]
+INVERTED_LID_MODELS = [
+    512,
+    514,
+    513,
+    2304,
+    2320,
+    1792,
+    3584,
+    5120,
+    2560,
+    3840,
+    4352,
+    272,
+    273,
+    274,
+]
+
+# Settle after print progress reaches 100 when a printer reports neither a page
+# count nor feed progress, before END_PRINT (see wait_print_complete).
+PRINT_SETTLE_SECONDS = 5.0
+# The D110 task can report progress 100 long before the label is printed.
+PRINT_SETTLE_REQUIRE_PAGE_SECONDS = 15.0
+# Models whose niimblue print task enables the mid-transfer CheckLine.
+CHECK_LINE_MODELS = frozenset({PrinterModel.B21, PrinterModel.B21_L2B})
 
 
 class InfoEnum(enum.IntEnum):
@@ -74,7 +99,23 @@ class InfoEnum(enum.IntEnum):
     AREA = 15
 
 
+class ConnectResult(enum.IntEnum):
+    """First byte of the Connect (0xC2) response, as in niimbluelib."""
+
+    Disconnect = 0
+    Connected = 1
+    ConnectedNew = 2
+    ConnectedV3 = 3
+    FirmwareErrors = 90
+
+
+# The Connect request is framed with one extra leading byte before 55 55.
+CONNECT_PREFIX = b"\x03"
+CONNECT_TIMEOUT = 1.5
+
+
 class RequestCodeEnum(enum.IntEnum):
+    CONNECT = 193  # 0xC1
     GET_INFO = 64  # 0x40
     GET_RFID = 26  # 0x1A
     GET_RFID2 = 28  # 0x1C
@@ -156,16 +197,35 @@ class PrinterErrorCodeEnum(enum.IntEnum):
     Unknown = 0xFF
 
 
-class PrinterError(Exception):
-    def __str__(self) -> str:
-        return "Printer error: %s" % self.args[0].name
+class PrinterError(DeviceError):
+    """The printer answered with an error frame.
 
-    def code(self) -> PrinterErrorCodeEnum:
-        return self.args[0]
+    A ``DeviceError`` (so a ``ConnectionError`` Home Assistant treats as an
+    expected failure); ``code`` is the ``PrinterErrorCodeEnum``.
+    """
+
+    code: PrinterErrorCodeEnum
+
+    def __init__(self, code: PrinterErrorCodeEnum | int):
+        self.raw_code = int(code)
+        try:
+            known_code = PrinterErrorCodeEnum(code)
+        except ValueError:
+            known_code = PrinterErrorCodeEnum.Unknown
+        detail = (
+            f" (0x{self.raw_code:02x})"
+            if known_code == PrinterErrorCodeEnum.Unknown
+            else ""
+        )
+        super().__init__(f"Printer error: {known_code.name}{detail}", code=known_code)
 
 
 class PrinterTimeout(RuntimeError):
     """Raised when the printer does not answer a request in time."""
+
+
+class PrinterCompletionTimeout(PrinterTimeout):
+    """Raised when completion of the requested copies cannot be confirmed."""
 
 
 class PrinterCommandUnsupported(RuntimeError):
@@ -216,14 +276,36 @@ class BaseTransport(metaclass=abc.ABCMeta):
     async def stop_notify(self, uuid: str):
         raise NotImplementedError
 
+    def discard_pending(self) -> None:
+        """Drop writes buffered by an earlier, failed print; most buffer none."""
+
+    def begin_print(self) -> None:
+        """Reset per-job transport state before a print; most keep none."""
+        self.discard_pending()
+
+    def link_facts(self) -> dict[str, float]:
+        """Link facts for the session report; most transports have none."""
+        return {}
+
 
 class BLETransport(BaseTransport):
-    _command_data: bytearray
+    """The printer link, on blesession's notification queue and guarded write.
 
-    def __init__(self, client: BleakClient):
+    ``Notifications`` ends a wait with ``SessionDropped`` the moment the link
+    goes (bytes already received are still delivered first) and recovers a
+    subscription a reused link still holds. ``guarded_write`` bounds every
+    write and refuses one on a link that is already down.
+    """
+
+    def __init__(self, client: BleakClient, write_timeout: float = WRITE_TIMEOUT_S):
         self._client = client
-        self._command_data = bytearray()
-        self._event = Event()
+        self._write_timeout = write_timeout
+        self._pending = bytearray()
+        self._pending_uuid: str | None = None
+        self._coalesce: int | None = None
+        self._notifications = Notifications(
+            client, CHARACTERISTIC_UUID, settle=0.5, recover=True
+        )
 
     async def read(self, length: int, timeout: float = 30.0) -> bytes:
         return await self.read_notify(timeout)
@@ -232,36 +314,185 @@ class BLETransport(BaseTransport):
         return await self.write_ble(CHARACTERISTIC_UUID, data, response)
 
     async def read_notify(self, timeout: float) -> bytes:
-        """Wait for notification data to be received within the timeout."""
-        await wait_for(self._event.wait(), timeout=timeout)
-        data = bytes(self._command_data)
-        self._command_data.clear()
-        self._event.clear()  # Reset the event for the next notification
-        return data
-
-    async def write_ble(self, uuid: str, data: bytes, response: bool):
-        """Write data to the BLE characteristic."""
-        await self._client.write_gatt_char(uuid, data, response)
-
-    def _notification_handler(self, _: Any, data: bytearray):
-        """Handle incoming notifications and accumulate the received data.
+        """Every notification received so far, waiting up to ``timeout`` for the first.
 
         The printer can emit several notifications in a burst (e.g. unsolicited
-        d3 status packets alongside the real reply). Accumulating instead of
-        overwriting prevents losing a packet that arrives before the previous
-        one is consumed, which would otherwise desync the packet buffer.
+        d3 status packets alongside the real reply); they are returned joined
+        so the packet buffer can resync on the 0x55 0x55 header.
         """
-        self._command_data.extend(data)
-        self._event.set()  # Notify the waiting coroutine that data has arrived
+        return await self._notifications.next_burst(
+            timeout, step="printer reply", gap_s=0
+        )
+
+    def discard_pending(self) -> None:
+        """Drop row data buffered by an earlier, failed print."""
+        self._pending = bytearray()
+
+    def begin_print(self) -> None:
+        """Drop stale rows and re-read the write size once for the coming job."""
+        self.discard_pending()
+        self._coalesce = None
+
+    def _reported_write_size(self) -> int | None:
+        """The printer characteristic's ``max_write_without_response_size``."""
+        try:
+            characteristic = self._client.services.get_characteristic(
+                CHARACTERISTIC_UUID
+            )
+            size = getattr(characteristic, "max_write_without_response_size", None)
+        except (AttributeError, BleakError):
+            return None  # services not discovered yet, or not exposed
+        return size if isinstance(size, int) else None
+
+    def _write_payload_limit(self) -> int | None:
+        """Largest no-response write the link takes, as the device reports it.
+
+        Prefers the characteristic's size and falls back to the client's MTU less
+        the 3-byte ATT header.
+        """
+        size = self._reported_write_size()
+        if size is not None:
+            return size
+        mtu = getattr(self._client, "mtu_size", None)
+        return mtu - 3 if isinstance(mtu, int) else None
+
+    def link_facts(self) -> dict[str, float]:
+        """MTU, the reported write size, and the size and gap rows are sent at."""
+        facts: dict[str, float] = {}
+        # bleak's BlueZ backend warns and answers 23 when no MTU was negotiated.
+        # That default is not a fact about the link, so neither the MTU nor a
+        # write size derived from it is reported. Every read that can reach the
+        # MTU happens inside this block, so the warning is not raised again.
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            mtu = getattr(self._client, "mtu_size", None)
+            write_size = self._write_payload_limit()
+            reported = self._reported_write_size()
+            coalesce = self._coalesce_size()
+        if not caught:
+            if isinstance(mtu, int):
+                facts["mtu"] = mtu
+            if write_size is not None:
+                facts["write_size"] = write_size
+        elif reported is not None:
+            facts["write_size"] = reported
+        facts["chunk_size"] = coalesce or BLE_WRITE_CHUNK_SIZE
+        facts["chunk_gap_s"] = (
+            BLE_COALESCED_WRITE_DELAY if coalesce else BLE_WRITE_CHUNK_DELAY
+        )
+        return facts
+
+    def _coalesce_size(self) -> int:
+        """Bytes per coalesced row write; 0 = don't coalesce.
+
+        Read once per job (``begin_print`` clears the cache, so callers must call
+        it before each print). The MTU fallback is what makes bleak's BlueZ backend
+        warn when no MTU has been negotiated.
+        """
+        if self._coalesce is None:
+            size = self._write_payload_limit()
+            if size is None or size <= BLE_WRITE_CHUNK_SIZE:
+                self._coalesce = 0
+            else:
+                self._coalesce = min(size, BLE_COALESCE_MAX)
+        return self._coalesce
+
+    async def _paced_write(self, uuid: str, chunk: bytes) -> None:
+        await guarded_write(
+            self._client,
+            uuid,
+            chunk,
+            step="printer command",
+            response=False,
+            timeout=self._write_timeout,
+        )
+        await sleep(BLE_COALESCED_WRITE_DELAY)
+
+    async def write_ble(self, uuid: str, data: bytes, response: bool):
+        """Write a command or paced image-data chunks to the BLE characteristic.
+
+        Row packets go without response. When the link reports a write size larger
+        than 20 bytes, they are buffered and written that many bytes at a time
+        instead of in 20-byte chunks.
+        A command that expects a reply flushes the buffer first, so the printer
+        always has every row before it.
+        """
+        size = 0 if response else self._coalesce_size()
+        if self._pending and self._pending_uuid != uuid:
+            # Buffered rows belong to another characteristic; send them there first.
+            pending, self._pending = bytes(self._pending), bytearray()
+            await self._paced_write(self._pending_uuid, pending)
+        if size:
+            self._pending_uuid = uuid
+            self._pending += data
+            try:
+                while len(self._pending) >= size:
+                    chunk = bytes(self._pending[:size])
+                    del self._pending[:size]
+                    await self._paced_write(uuid, chunk)
+            except BaseException:
+                # The job has failed: its rows must not precede the cleanup.
+                self._pending.clear()
+                raise
+            return
+        if self._pending:
+            pending, self._pending = bytes(self._pending), bytearray()
+            await self._paced_write(uuid, pending)
+        chunks = (
+            [data]
+            if response
+            else (
+                data[offset : offset + BLE_WRITE_CHUNK_SIZE]
+                for offset in range(0, len(data), BLE_WRITE_CHUNK_SIZE)
+            )
+        )
+        for chunk in chunks:
+            await guarded_write(
+                self._client,
+                uuid,
+                chunk,
+                step="printer command",
+                response=response,
+                timeout=self._write_timeout,
+            )
+            if not response:
+                await sleep(BLE_WRITE_CHUNK_DELAY)
 
     async def start_notify(self, uuid: str):
-        """Start notifications from the BLE characteristic."""
-        await self._client.start_notify(uuid, self._notification_handler)
-        await sleep(0.5)
+        """Start notifications from the BLE characteristic.
+
+        A printer that does not expose the service, characteristic or notify
+        property fails as a final ``GattMismatch`` instead of a bare bleak
+        error from the subscribe. A lookup that merely failed (services not
+        discovered yet) is left to ``Notifications``, which refreshes the
+        services and retries the subscribe.
+        """
+        # The characteristic's own service, so a model that keeps it under
+        # another service than SERVICE_UUID is not refused; bleak resolves the
+        # UUID across services when it subscribes and writes.
+        service_uuid = SERVICE_UUID
+        try:
+            found = self._client.services.get_characteristic(CHARACTERISTIC_UUID)
+            if found is not None:
+                service_uuid = found.service_uuid
+        except BleakError:
+            pass  # not discovered yet (or ambiguous): the check below decides
+        try:
+            characteristic_or_raise(
+                self._client,
+                service_uuid,
+                CHARACTERISTIC_UUID,
+                properties=("notify",),
+                label="printer",
+            )
+        except GattMismatch as err:
+            if not err.retryable:
+                raise
+        await self._notifications.__aenter__()
 
     async def stop_notify(self, uuid: str):
-        """Stop notifications from the BLE characteristic."""
-        await self._client.stop_notify(uuid)
+        """Stop notifications; best effort and bounded, never raises."""
+        await self._notifications.__aexit__(None, None, None)
 
 
 class PrinterClient:
@@ -279,19 +510,21 @@ class PrinterClient:
         else:
             raise ValueError("client or transport is required")
         self._packetbuf = bytearray()
-        self._timings: list[float] = []
-        # Exponential moving average of per-write latency (seconds), used for adaptive flow control.
-        self._ema_latency: float = 0.0
         # Cached heartbeat request payload that previously succeeded (b"\x01" or b"\x04").
         self._heartbeat_payload: bytes | None = heartbeat_payload
         self.on_progress: Callable[[dict], None] | None = None
         # Latest unsolicited 0xE0 page index (0 = none seen this job).
         self._last_page_index: int = 0
         self.cancel_requested: bool = False
+        self._print_task_active = False
 
     @property
     def heartbeat_payload(self) -> bytes | None:
         return self._heartbeat_payload
+
+    def link_facts(self) -> dict[str, float]:
+        """What the link negotiated, for the session report."""
+        return self._transport.link_facts()
 
     async def start_notify(self):
         await self._transport.start_notify(CHARACTERISTIC_UUID)
@@ -304,20 +537,17 @@ class PrinterClient:
         model: PrinterModel,
         image: Image.Image,
         density: int,
-        wait_between_print_lines: float,
-        print_line_batch_size: int,
         label_type: int | None = None,
         copies: int = 1,
     ):
-        self._timings = []
-        self._ema_latency = 0.0
         self._last_page_index = 0
         self.cancel_requested = False
+        self._transport.begin_print()
         _LOGGER.debug("Printing on printer model %s", model)
         start = time.time()
         try:
-            if copies < 1:
-                raise ValueError(f"copies must be >= 1, got {copies}")
+            if not isinstance(copies, int) or not 1 <= copies <= 65535:
+                raise ValueError(f"copies must be an integer in 1-65535, got {copies}")
             meta = get_printer_meta_by_model(model)
             supported_types = get_supported_label_type_codes(meta)
             if label_type is None:
@@ -328,18 +558,29 @@ class PrinterClient:
                     f"(supported label types: {supported_types})"
                 )
             printhead_pixels = meta["printheadPixels"] if meta else None
-            density_min = meta.get("densityMin", 1) if meta else 1
-            density_max = meta.get("densityMax", 5) if meta else 5
+            if printhead_pixels and image.width > printhead_pixels:
+                if meta.get("printheadPixelsEstimated"):
+                    _LOGGER.warning(
+                        "Image width %spx exceeds the estimated %spx printhead of %s",
+                        image.width,
+                        printhead_pixels,
+                        model.name,
+                    )
+                else:
+                    raise ValueError(
+                        f"Image width {image.width}px exceeds the {printhead_pixels}px "
+                        f"printhead of {model.name}; reduce the width or rotate the image"
+                    )
+            density_min, density_max, _ = density_range(meta)
             kwargs = dict(
                 image=image,
                 density=density,
-                wait_between_print_lines=wait_between_print_lines,
-                print_line_batch_size=print_line_batch_size,
                 printhead_pixels=printhead_pixels,
                 label_type=label_type,
                 density_min=density_min,
                 density_max=density_max,
                 copies=copies,
+                check_line=model in CHECK_LINE_MODELS,
             )
             generation = meta.get("generation") if meta else None
 
@@ -359,6 +600,19 @@ class PrinterClient:
                     generation.value,
                 )
 
+            if generation == PrintGeneration.OLD_D11 and model == PrinterModel.D11:
+                # Model id 512 covers two firmware families that BLE names cannot
+                # tell apart; niimbluelib uses the Connect result to choose.
+                result = await self.connect_negotiate()
+                if result == ConnectResult.ConnectedNew:
+                    _LOGGER.debug(
+                        "D11 Connect result ConnectedNew; using D110 sequence"
+                    )
+                    return await self.print_image_d110(**kwargs)
+                _LOGGER.debug(
+                    "D11 Connect result %s; using OLD_D11 sequence",
+                    result.name if result is not None else None,
+                )
             if generation == PrintGeneration.OLD_D11:
                 return await self.print_image_old_d11(**kwargs)
             elif generation == PrintGeneration.D110:
@@ -368,138 +622,172 @@ class PrinterClient:
             else:
                 return await self.print_image_v4(**kwargs)
         except PrinterJobCancelled as err:
-            _LOGGER.info("Print job cancelled: %s", err)
+            _LOGGER.info("Print job cancelled: %s", type(err).__name__)
             return {"status": "cancelled"}
+        except (Exception, CancelledError):
+            # A failed transfer can leave a task open on a retained BLE link.
+            # Preserve the original error if the best-effort cleanup fails.
+            # Rows still buffered must not reach the printer ahead of the cleanup.
+            self._transport.discard_pending()
+            if self._print_task_active:
+                try:
+                    if not await self.end_print():
+                        _LOGGER.warning("Printer rejected cleanup after print failure")
+                except Exception:
+                    _LOGGER.warning("Could not end failed print", exc_info=True)
+            raise
         finally:
-            if self._timings:
-                avg = sum(self._timings) / len(self._timings)
-                _LOGGER.debug(
-                    "Print of page took %.2f s; per-row write: avg=%.4f min=%.4f max=%.4f ema=%.4f (%d rows)",
-                    time.time() - start,
-                    avg,
-                    min(self._timings),
-                    max(self._timings),
-                    self._ema_latency,
-                    len(self._timings),
-                )
-            else:
-                _LOGGER.debug("Print of page took %.2f s (no row timings)", time.time() - start)
+            _LOGGER.debug("Print of page took %.2f s", time.time() - start)
+
+    @staticmethod
+    def _require_print_ack(accepted: bool, action: str) -> None:
+        if not accepted:
+            raise RuntimeError(f"Printer rejected {action}")
+
+    async def _check_print_cancelled(self) -> None:
+        if self.cancel_requested:
+            # Rows still buffered must not reach the printer ahead of the cancel.
+            self._transport.discard_pending()
+            await self.cancel_print()
+            self.cancel_requested = False
+            raise PrinterJobCancelled("Print job cancelled by request")
 
     async def print_image_old_d11(
         self,
         image: Image.Image,
         density,
-        wait_between_print_lines: float,
-        print_line_batch_size: int,
         printhead_pixels: int | None = None,
         label_type: int = 1,
         density_min: int = 1,
         density_max: int = 5,
         copies: int = 1,
+        check_line: bool = False,
     ):
         """Print task for older D11 printers (OldD11PrintTask from niimblue)."""
-        _LOGGER.debug("print_image_old_d11: %s", locals())
-        await self.set_label_density(density, density_min, density_max)
-        await self.set_label_type(label_type)
-        await self.start_print()
-        await self.allow_print_clear()
-        await self.start_page_print()
-        await self.set_page_size_v2(image.height, 0)  # D11_V1 only sends height
-        await self.set_quantity(copies)
+        _LOGGER.debug("print_image_old_d11")
+        self._require_print_ack(
+            await self.set_label_density(density, density_min, density_max),
+            "label density",
+        )
+        self._require_print_ack(await self.set_label_type(label_type), "label type")
+        self._require_print_ack(await self.start_print(), "print start")
+        self._require_print_ack(await self.allow_print_clear(), "print clear")
+        self._require_print_ack(await self.start_page_print(), "page start")
+        # D11_V1 only sends height.
+        self._require_print_ack(
+            await self.set_page_size_v2(image.height, 0), "page size"
+        )
+        self._require_print_ack(await self.set_quantity(copies), "copy count")
         await self.set_image(
             image,
-            wait_between_print_lines,
-            print_line_batch_size,
             printhead_pixels=printhead_pixels,
+            check_line=check_line,
         )
-        await self.end_page_print()
+        self._require_print_ack(await self.end_page_print(), "page end")
         await self.wait_print_complete(copies=copies)
-        await self.end_print()
+        self._require_print_ack(await self.end_print(), "print end")
 
     async def print_image_v4(
         self,
         image: Image.Image,
         density,
-        wait_between_print_lines: float,
-        print_line_batch_size: int,
         printhead_pixels: int | None = None,
         label_type: int = 1,
         density_min: int = 1,
         density_max: int = 5,
         copies: int = 1,
+        check_line: bool = False,
     ):
-        _LOGGER.debug("print_image_v4: %s", locals())
-        await self.set_label_density(density, density_min, density_max)
-        await self.set_label_type(label_type)
-        await self.start_print_v4(total_pages=1)
-        await self.start_page_print()
-        await self.set_page_size_v3(image.height, image.width, copies_count=copies)
+        _LOGGER.debug("print_image_v4")
+        self._require_print_ack(
+            await self.set_label_density(density, density_min, density_max),
+            "label density",
+        )
+        self._require_print_ack(await self.set_label_type(label_type), "label type")
+        self._require_print_ack(
+            await self.start_print_v4(total_pages=copies), "print start"
+        )
+        self._require_print_ack(await self.start_page_print(), "page start")
+        self._require_print_ack(
+            await self.set_page_size_v3(image.height, image.width, copies_count=copies),
+            "page size and copy count",
+        )
         await self.set_image(
             image,
-            wait_between_print_lines,
-            print_line_batch_size,
             printhead_pixels=printhead_pixels,
+            check_line=check_line,
         )
-        await self.end_page_print()
+        self._require_print_ack(await self.end_page_print(), "page end")
         await self.wait_print_complete(copies=copies)
-        await self.end_print()
+        self._require_print_ack(await self.end_print(), "print end")
 
     async def print_image_d110(
         self,
         image: Image.Image,
         density,
-        wait_between_print_lines: float,
-        print_line_batch_size: int,
         printhead_pixels: int | None = None,
         label_type: int = 1,
         density_min: int = 1,
         density_max: int = 5,
         copies: int = 1,
+        check_line: bool = False,
     ):
-        _LOGGER.debug("print_image_d110: %s", locals())
-        await self.set_label_density(density, density_min, density_max)
-        await self.set_label_type(label_type)
-        await self.start_print()
-        await self.start_page_print()
-        await self.set_page_size_v2(image.height, image.width)
-        await self.set_quantity(copies)
+        _LOGGER.debug("print_image_d110")
+        self._require_print_ack(
+            await self.set_label_density(density, density_min, density_max),
+            "label density",
+        )
+        self._require_print_ack(await self.set_label_type(label_type), "label type")
+        self._require_print_ack(await self.start_print(), "print start")
+        # niimblue D110PrintTask clears before each page; a refusal is not fatal.
+        try:
+            cleared = await self.allow_print_clear(timeout=1.0)
+        except (PrinterCommandUnsupported, PrinterTimeout):
+            cleared = False
+        if not cleared:
+            _LOGGER.warning("Printer did not acknowledge print clear; continuing")
+        self._require_print_ack(await self.start_page_print(), "page start")
+        self._require_print_ack(
+            await self.set_page_size_v2(image.height, image.width), "page size"
+        )
+        self._require_print_ack(await self.set_quantity(copies), "copy count")
         await self.set_image(
             image,
-            wait_between_print_lines,
-            print_line_batch_size,
             printhead_pixels=printhead_pixels,
+            check_line=check_line,
         )
-        await self.end_page_print()
-        await self.wait_print_complete(copies=copies)
-        await self.end_print()
+        self._require_print_ack(await self.end_page_print(), "page end")
+        await self.wait_print_complete(copies=copies, require_page=True)
+        self._require_print_ack(await self.end_print(), "print end")
 
     async def print_image_v5(
         self,
         image: Image.Image,
         density,
-        wait_between_print_lines: float,
-        print_line_batch_size: int,
         printhead_pixels: int | None = None,
         label_type: int = 1,
         density_min: int = 1,
         density_max: int = 5,
         copies: int = 1,
+        check_line: bool = False,
     ):
-        _LOGGER.debug("print_image_v5: %s", locals())
+        _LOGGER.debug("print_image_v5")
         if not await self.set_label_density(density, density_min, density_max):
             raise RuntimeError(f"Could not set label density to {density}")
         if not await self.set_label_type(label_type):
             raise RuntimeError(f"Could not set label type to {label_type}")
-        if not await self.start_print_9b(total_pages=1):
+        if not await self.start_print_9b(total_pages=copies):
             raise RuntimeError("Could not start print")
         # https://github.com/MultiMote/niimbluelib/commit/20f3e42b1e457cad5ff3dfe3c9b86e602abc6f44#diff-c9930b13a15bc967ad905fd73c84d631918a2f5b701b9f95ff3fd50c9af37c43
         await self.heartbeat(await_for_response=False)
-        await self.set_page_size_9b(image.height, image.width, copies_count=copies)
+        self._require_print_ack(
+            await self.set_page_size_9b(image.height, image.width, copies_count=copies),
+            "page size and copy count",
+        )
         await self.set_image(
             image,
-            wait_between_print_lines,
-            print_line_batch_size,
             printhead_pixels=printhead_pixels,
+            check_line=check_line,
         )
         if not await self.end_page_print():
             raise RuntimeError("Page did not finish successfully")
@@ -519,13 +807,15 @@ class PrinterClient:
         """Build the three counter bytes for a bitmap / indexed row header."""
         chunk_size = printhead_pixels // 8 // 3
         if chunk_size > 0 and len(row_bytes) <= chunk_size * 3:
-            return bytes(
-                (
-                    self._countbitsofbytes(row_bytes[0:chunk_size]),
-                    self._countbitsofbytes(row_bytes[chunk_size : chunk_size * 2]),
-                    self._countbitsofbytes(row_bytes[chunk_size * 2 : chunk_size * 3]),
-                )
+            counts = (
+                self._countbitsofbytes(row_bytes[0:chunk_size]),
+                self._countbitsofbytes(row_bytes[chunk_size : chunk_size * 2]),
+                self._countbitsofbytes(row_bytes[chunk_size * 2 : chunk_size * 3]),
             )
+            if max(counts) <= 255:
+                return bytes(counts)
+        # Wide heads can have more than 255 black pixels in one split. The
+        # total-count representation stores a 16-bit count instead.
         total = self._countbitsofbytes(row_bytes)
         return bytes((0x00, total & 0xFF, (total >> 8) & 0xFF))
 
@@ -542,16 +832,10 @@ class PrinterClient:
     async def set_image(
         self,
         image: Image.Image,
-        wait_between_print_lines: float,
-        print_line_batch_size: int,
         printhead_pixels: int | None = None,
+        check_line: bool = False,
     ):
         _LOGGER.debug("Set image")
-        configured_batch = max(print_line_batch_size, 1)
-        # Adaptive batch size: starts at 1 (conservative) and grows/shrinks based on observed
-        # write latency. Never exceeds the user-configured ceiling (configured_batch).
-        current_batch = 1
-        rows_since_block = 0
         img = ImageOps.invert(image.convert("L")).convert("1")
         # Fall back to legacy 96px counters when printhead size is unknown.
         head_pixels = printhead_pixels or 96
@@ -562,35 +846,6 @@ class PrinterClient:
         pending_bytes: bytes | None = None
         pending_repeats = 0
 
-        def _needs_block() -> bool:
-            """Return True if the next row send should request a BLE ACK.
-
-            Increments the row counter and, on a blocking turn, updates the EMA
-            from the most recent blocking write timing and adapts the batch size.
-            Multiplicative growth (doubling) reaches the configured ceiling fast;
-            additive shrink keeps back-off stable under sustained congestion.
-            The batch size never exceeds the user-configured ceiling.
-            """
-            nonlocal current_batch, rows_since_block
-            rows_since_block += 1
-            if rows_since_block < current_batch:
-                return False
-            rows_since_block = 0
-            # _timings only contains blocking-write RTTs (response=True writes).
-            # Read the latest one to update EMA for the *next* batch decision.
-            if self._timings:
-                self._ema_latency = (
-                    ADAPTIVE_EMA_ALPHA * self._timings[-1]
-                    + (1 - ADAPTIVE_EMA_ALPHA) * self._ema_latency
-                )
-                if self._ema_latency < ADAPTIVE_FAST_THRESHOLD:
-                    # Fast link: double the batch (reaches ceiling in log2(N) steps).
-                    current_batch = min(current_batch * 2, configured_batch)
-                elif self._ema_latency > ADAPTIVE_SLOW_THRESHOLD:
-                    # Congestion: reduce by 1 (conservative to avoid oscillation).
-                    current_batch = max(current_batch - 1, 1)
-            return True
-
         async def flush_empty() -> None:
             nonlocal empty_row, empty_row_count
             while empty_row_count > 0:
@@ -598,8 +853,6 @@ class PrinterClient:
                 await self.set_empty_row(
                     empty_row,
                     empty_rows_to_print,
-                    response=_needs_block(),
-                    wait_between_print_lines=wait_between_print_lines,
                 )
                 empty_row += empty_rows_to_print
                 empty_row_count -= empty_rows_to_print
@@ -616,16 +869,12 @@ class PrinterClient:
                 await self.set_bitmap_row_indexed(
                     header,
                     payload,
-                    response=_needs_block(),
-                    wait_between_print_lines=wait_between_print_lines,
                 )
             else:
                 header = struct.pack(">H3BB", pending_y, *counters, pending_repeats)
                 await self.set_bitmap_row(
                     header,
                     pending_bytes,
-                    response=_needs_block(),
-                    wait_between_print_lines=wait_between_print_lines,
                 )
             pending_y = None
             pending_bytes = None
@@ -633,23 +882,17 @@ class PrinterClient:
 
         async def maybe_check_line(y: int) -> None:
             # niimblue inserts a checkpoint after rows 199, 399, …
-            if y % CHECK_LINE_INTERVAL != CHECK_LINE_INTERVAL - 1:
+            if not check_line or y % CHECK_LINE_INTERVAL != CHECK_LINE_INTERVAL - 1:
                 return
             await flush_pending_bitmap()
             await flush_empty()
             await self.check_line(y)
 
         for y in range(img.height):
-            if self.cancel_requested:
-                _LOGGER.info("Print job cancelled by request")
-                await self.cancel_print()
-                self.cancel_requested = False
-                raise PrinterJobCancelled("Print job cancelled by request")
-            line_data = [img.getpixel((x, y)) for x in range(img.width)]
-            line_data_bytes = "".join("0" if pix == 0 else "1" for pix in line_data)
-            line_data_ints = int(line_data_bytes, 2).to_bytes(
-                math.ceil(img.width / 8), "big"
-            )
+            await self._check_print_cancelled()
+            # Pillow pads the unused low bits of the final byte. Converting a
+            # row to an integer instead would pad on the left and shift pixels.
+            line_data_ints = img.crop((0, y, img.width, y + 1)).tobytes()
             if all(byte == 0 for byte in line_data_ints):
                 await flush_pending_bitmap()
                 if empty_row_count == 0:
@@ -685,61 +928,46 @@ class PrinterClient:
             )
         except (PrinterTimeout, PrinterCommandUnsupported) as err:
             # Not all firmwares answer; keep transferring rather than abort.
-            _LOGGER.debug("PrinterCheckLine(%s) skipped: %s", line, err)
-
-    async def _pace_after_row(self, wait_between_print_lines: float) -> None:
-        if wait_between_print_lines > 0:
-            await sleep(wait_between_print_lines)
+            _LOGGER.debug("PrinterCheckLine(%s) skipped: %s", line, type(err).__name__)
+        except PrinterError as err:
+            # Some D11 firmwares answer an unknown checkpoint with an error
+            # frame instead of staying silent; only DataError is tolerated.
+            # Rows are sent without reading replies, so a DataError about the
+            # bitmap itself may also be consumed here; keep it visible in logs.
+            if err.code != PrinterErrorCodeEnum.DataError:
+                raise
+            _LOGGER.warning(
+                "PrinterCheckLine(%s) rejected with DataError; skipped", line
+            )
 
     async def set_empty_row(
         self,
         row,
         count,
-        response: bool,
-        wait_between_print_lines: float,
     ):
         packet = NiimbotPacket(
             RequestCodeEnum.PRINT_EMPTY_ROW, struct.pack(">HB", row, count)
         )
         self._log_buffer("send", packet.to_bytes())
-        start = time.time()
-        await self._send(packet, response)
-        # Record write-only latency before the user-configured inter-row sleep so the
-        # adaptive EMA reflects actual BLE ACK round-trip time, not pacing delay.
-        # Only blocking writes (response=True) request an L2CAP ACK and carry RTT signal.
-        if response:
-            self._timings.append(time.time() - start)
-        await self._pace_after_row(wait_between_print_lines)
+        await self._send(packet, response=False)
 
     async def set_bitmap_row(
         self,
         header,
         data,
-        response: bool,
-        wait_between_print_lines: float,
     ):
         packet = NiimbotPacket(RequestCodeEnum.PRINT_BITMAP_ROW, header + data)
         self._log_buffer("send", packet.to_bytes())
-        start = time.time()
-        await self._send(packet, response)
-        if response:
-            self._timings.append(time.time() - start)
-        await self._pace_after_row(wait_between_print_lines)
+        await self._send(packet, response=False)
 
     async def set_bitmap_row_indexed(
         self,
         header,
         data,
-        response: bool,
-        wait_between_print_lines: float,
     ):
         packet = NiimbotPacket(RequestCodeEnum.PRINT_BITMAP_ROW_INDEXED, header + data)
         self._log_buffer("send", packet.to_bytes())
-        start = time.time()
-        await self._send(packet, response)
-        if response:
-            self._timings.append(time.time() - start)
-        await self._pace_after_row(wait_between_print_lines)
+        await self._send(packet, response=False)
 
     async def _recv(self, timeout: float = 30.0):
         packets = []
@@ -768,12 +996,13 @@ class PrinterClient:
                 break
         return packets
 
-    async def _send(self, packet, response=True):
-        await self._transport.write(packet.to_bytes(), response=response)
+    async def _send(self, packet, response=True, prefix: bytes = b""):
+        await self._transport.write(prefix + packet.to_bytes(), response=response)
 
     def _log_buffer(self, prefix: str, buff: bytes):
-        msg = ":".join(f"{i:#04x}"[-2:] for i in buff)
-        _LOGGER.debug(f"{prefix}({len(buff)}): {msg}")
+        # Payloads can contain serial numbers, RFID identifiers and label pixels.
+        command = f"0x{buff[2]:02x}" if len(buff) > 2 else "unknown"
+        _LOGGER.debug("%s: command=%s length=%s", prefix, command, len(buff))
 
     async def _transceive(
         self,
@@ -783,12 +1012,13 @@ class PrinterClient:
         await_for_response=True,
         resp_codes: set[int] | None = None,
         timeout: float = DEFAULT_TRANSCEIVE_TIMEOUT,
+        prefix: bytes = b"",
     ):
         if resp_codes is None:
             resp_codes = {respoffset + reqcode}
         packet = NiimbotPacket(reqcode, data)
         self._log_buffer("send", packet.to_bytes())
-        await self._send(packet)
+        await self._send(packet, prefix=prefix)
         if not await_for_response:
             return None
         deadline = time.monotonic() + timeout
@@ -803,13 +1033,13 @@ class PrinterClient:
                     continue
                 if packet.type == 219:
                     # We will assume a single byte error.
-                    raise PrinterError(PrinterErrorCodeEnum(packet.data[0]))
+                    raise PrinterError(packet.data[0])
                 elif packet.type == 0:
                     # Printer NAK / unsupported command or info key
                     # (e.g. B1 rejects PRINTSPEED key 2 with 55 55 00 01 01 …).
                     raise PrinterCommandUnsupported(
                         f"Unsupported request 0x{int(reqcode):02x} "
-                        f"(payload={data.hex()})"
+                        f"(payload_length={len(data)})"
                     )
                 elif packet.type in resp_codes:
                     resp = packet
@@ -844,7 +1074,7 @@ class PrinterClient:
                 RequestCodeEnum.GET_INFO, bytes((key,)), key
             )
         except (PrinterTimeout, PrinterCommandUnsupported) as err:
-            _LOGGER.debug("get_info(%s) unavailable: %s", key, err)
+            _LOGGER.debug("get_info(%s) unavailable: %s", key, type(err).__name__)
             return None
         match key:
             case InfoEnum.DEVICESERIAL:
@@ -852,7 +1082,9 @@ class PrinterClient:
                 if len(packet.data) < 4:
                     return "-1"
                 elif len(packet.data) >= 8:
-                    return bytes.fromhex(packet.data.hex()).decode("ascii", errors="replace")
+                    return bytes.fromhex(packet.data.hex()).decode(
+                        "ascii", errors="replace"
+                    )
                 else:
                     return packet.data[:4].hex().upper()
             case InfoEnum.SOFTVERSION:
@@ -891,6 +1123,29 @@ class PrinterClient:
             return 5
         return 0
 
+    async def connect_negotiate(self) -> ConnectResult | None:
+        """Best-effort Connect (0xC1) handshake; None when unanswered or unknown."""
+        try:
+            packet = await self._transceive(
+                RequestCodeEnum.CONNECT,
+                b"\x01",
+                timeout=CONNECT_TIMEOUT,
+                prefix=CONNECT_PREFIX,
+            )
+        except (PrinterTimeout, PrinterCommandUnsupported, PrinterError) as err:
+            _LOGGER.debug("Connect negotiation unavailable: %s", type(err).__name__)
+            return None
+        return self._parse_connect_result(packet.data)
+
+    @staticmethod
+    def _parse_connect_result(data: bytes) -> ConnectResult | None:
+        if not data:
+            return None
+        try:
+            return ConnectResult(data[0])
+        except ValueError:
+            return None
+
     async def get_printer_status_data(self) -> dict | None:
         """Colour support flag and protocol version from PrinterStatusData (0xA5)."""
         try:
@@ -900,7 +1155,7 @@ class PrinterClient:
                 resp_codes={PRINTER_STATUS_DATA_RESP},
             )
         except (PrinterTimeout, PrinterCommandUnsupported) as err:
-            _LOGGER.debug("PrinterStatusData unavailable: %s", err)
+            _LOGGER.debug("PrinterStatusData unavailable: %s", type(err).__name__)
             return None
         data = packet.data
         if len(data) <= 12:
@@ -983,9 +1238,8 @@ class PrinterClient:
                 closingstate = data[8]
             case _:
                 _LOGGER.debug(
-                    "Unrecognized Advanced1 heartbeat length %s: %s",
+                    "Unrecognized Advanced1 heartbeat length %s",
                     len(data),
-                    data.hex(),
                 )
 
         if closingstate is not None and model_id is not None:
@@ -1003,9 +1257,7 @@ class PrinterClient:
     def _parse_heartbeat_advanced2(self, data: bytes) -> dict:
         """Parse Advanced2 (0xD9) fixed-offset heartbeat. Inverted-lid list does not apply."""
         if len(data) < 9:
-            _LOGGER.debug(
-                "Advanced2 heartbeat too short (%s): %s", len(data), data.hex()
-            )
+            _LOGGER.debug("Advanced2 heartbeat too short (%s)", len(data))
             return {
                 "closingstate": None,
                 "powerlevel": None,
@@ -1067,7 +1319,9 @@ class PrinterClient:
                 )
             except PrinterTimeout as err:
                 _LOGGER.debug(
-                    "Heartbeat payload %s timed out: %s", payload.hex(), err
+                    "Heartbeat payload %s timed out: %s",
+                    payload.hex(),
+                    type(err).__name__,
                 )
                 last_error = err
                 continue
@@ -1096,18 +1350,23 @@ class PrinterClient:
         return bool(packet.data[0])
 
     async def start_print(self):
+        self._print_task_active = True
         packet = await self._transceive(RequestCodeEnum.START_PRINT, b"\x01")
-        return bool(packet.data[0])
+        self._print_task_active = bool(packet.data[0])
+        return self._print_task_active
 
     async def start_print_v4(self, total_pages=1, page_color=0):
+        self._print_task_active = True
         packet = await self._transceive(
             RequestCodeEnum.START_PRINT,
             struct.pack(">HBBBBB", total_pages, 0x00, 0x00, 0x00, 0x00, page_color),
         )
-        return bool(packet.data[0])
+        self._print_task_active = bool(packet.data[0])
+        return self._print_task_active
 
     async def start_print_9b(self, total_pages=1, page_color=0, quality=0, someflag=0):
-        _LOGGER.debug("Start print 9 bytes: %s", locals())
+        _LOGGER.debug("Start print 9 bytes")
+        self._print_task_active = True
         packet = await self._transceive(
             RequestCodeEnum.START_PRINT,
             struct.pack(
@@ -1122,10 +1381,14 @@ class PrinterClient:
                 someflag,
             ),
         )
-        return bool(packet.data[0])
+        self._print_task_active = bool(packet.data[0])
+        return self._print_task_active
 
     async def end_print(self):
         _LOGGER.debug("End print")
+        # Mark the attempt before sending so a failed EndPrint is not retried
+        # by the outer error handler on a disconnected or rejecting device.
+        self._print_task_active = False
         packet = await self._transceive(RequestCodeEnum.END_PRINT, b"\x01")
         return bool(packet.data[0])
 
@@ -1138,8 +1401,11 @@ class PrinterClient:
         packet = await self._transceive(RequestCodeEnum.END_PAGE_PRINT, b"\x01")
         return bool(packet.data[0])
 
-    async def allow_print_clear(self):
-        packet = await self._transceive(RequestCodeEnum.ALLOW_PRINT_CLEAR, b"\x01", 16)
+    async def allow_print_clear(self, timeout: float | None = None):
+        kwargs = {} if timeout is None else {"timeout": timeout}
+        packet = await self._transceive(
+            RequestCodeEnum.ALLOW_PRINT_CLEAR, b"\x01", 16, **kwargs
+        )
         return bool(packet.data[0])
 
     async def set_dimension(self, w, h):
@@ -1168,7 +1434,7 @@ class PrinterClient:
         some_size=0,
         is_divide=0,
     ):
-        _LOGGER.debug("Set page size 9 bytes: %s", locals())
+        _LOGGER.debug("Set page size 9 bytes")
         packet = await self._transceive(
             RequestCodeEnum.SET_DIMENSION,
             struct.pack(
@@ -1191,9 +1457,7 @@ class PrinterClient:
     async def set_sound(self, key, on: bool):
         packet = await self._transceive(
             RequestCodeEnum.SET_SOUND,
-            struct.pack(
-                ">BBB", SoundSettingsType.SetSound, key, 0x01 if on else 0x00
-            ),
+            struct.pack(">BBB", SoundSettingsType.SetSound, key, 0x01 if on else 0x00),
             16,
         )
         return bool(packet.data[0])
@@ -1207,7 +1471,7 @@ class PrinterClient:
                 16,
             )
         except (PrinterTimeout, PrinterCommandUnsupported) as err:
-            _LOGGER.debug("get_sound(%s) unavailable: %s", key, err)
+            _LOGGER.debug("get_sound(%s) unavailable: %s", key, type(err).__name__)
             return None
         if len(packet.data) < 3:
             return None
@@ -1223,7 +1487,9 @@ class PrinterClient:
                 16,
             )
         except (PrinterTimeout, PrinterCommandUnsupported) as err:
-            _LOGGER.debug("set_auto_shutdown_time(%s) failed: %s", index, err)
+            _LOGGER.debug(
+                "set_auto_shutdown_time(%s) failed: %s", index, type(err).__name__
+            )
             return False
         return bool(packet.data[0]) if packet.data else False
 
@@ -1237,6 +1503,13 @@ class PrinterClient:
         )
         if not await_for_response:
             return
+        if len(packet.data) < 4:
+            raise ValueError(
+                f"Invalid print status response: {len(packet.data)} bytes (expected at least 4)"
+            )
+        # The extended A3 response carries an error in addition to progress.
+        if len(packet.data) == 10 and packet.data[6]:
+            raise PrinterError(packet.data[6])
         page, progress1, progress2 = struct.unpack(">HBB", packet.data[:4])
         _LOGGER.debug(
             "Print status: page=%s progress1=%s progress2=%s",
@@ -1258,72 +1531,116 @@ class PrinterClient:
             self.on_progress(status)
         return status
 
+    @staticmethod
+    def _completed_status(page: int) -> dict:
+        return {
+            "page": page,
+            "page_print_progress": 100,
+            "page_feed_progress": 100,
+            "progress": 100,
+        }
+
     async def wait_print_complete(
         self,
         copies: int = 1,
         *,
         timeout: float | None = None,
         poll_interval: float = 0.5,
+        require_page: bool = False,
     ) -> dict:
         """Wait until all copies finish via 0xE0, with 0xA3 poll as fallback.
 
         Many models retain the previous job's progress=100 / page count right
-        after ``end_page_print``. Wait until progress drops below 100 before
-        treating completion as real — otherwise a leftover page count or a
-        stale 100% can call ``end_print()`` before imaging starts.
+        after ``end_page_print``. Require an in-progress value or a page-counter
+        increase observed during this wait before trusting a polled completion.
+        A short label can finish between polls without a sub-100 value.
 
         Multi-copy jobs require ``page >= copies``; progress alone must not
         end the wait after the first label. Timeout scales with ``copies``.
+        ``require_page`` (D110 task) ignores the feed-progress shortcut and only
+        falls back to the settle after PRINT_SETTLE_REQUIRE_PAGE_SECONDS, since
+        the D110 task reports progress 100 before the label is actually printed.
+        Raise PrinterCompletionTimeout if completion cannot be confirmed.
         """
         if timeout is None:
             timeout = max(30.0, 15.0 * max(1, copies))
-        start_time = time.time()
+            if require_page:
+                # Leave room for the settle fallback after a late progress 100.
+                timeout += PRINT_SETTLE_REQUIRE_PAGE_SECONDS
+        start_time = time.monotonic()
         started = False
+        print_done_at: float | None = None
+        previous_page: int | None = None
         status: dict = {}
         while True:
+            await self._check_print_cancelled()
             # Drain any unsolicited 0xE0 that arrived between polls.
             for packet in await self._recv(timeout=0.05):
                 if packet.type == PAGE_INDEX_CMD:
                     page = self._note_page_index(packet)
                     if page is not None and page >= copies:
-                        return {
-                            "page": page,
-                            "page_print_progress": 100,
-                            "page_feed_progress": 100,
-                            "progress": 100,
-                        }
+                        return self._completed_status(page)
                 elif packet.type == 219:
-                    raise PrinterError(PrinterErrorCodeEnum(packet.data[0]))
+                    raise PrinterError(packet.data[0])
 
+            await self._check_print_cancelled()
             if self._last_page_index >= copies:
-                return {
-                    "page": self._last_page_index,
-                    "page_print_progress": 100,
-                    "page_feed_progress": 100,
-                    "progress": 100,
-                }
+                return self._completed_status(self._last_page_index)
 
-            status = await self.get_print_status()
+            try:
+                status = await self.get_print_status()
+            except PrinterTimeout as err:
+                # Some D11 firmwares never answer the 0xA3 poll and only report
+                # completion through the unsolicited 0xE0 page notification,
+                # which _transceive records while it waits for the 0xB3 reply.
+                _LOGGER.debug("Print status poll unanswered: %s", err)
+                await self._check_print_cancelled()
+                if self._last_page_index >= copies:
+                    return self._completed_status(self._last_page_index)
+                if time.monotonic() - start_time > timeout:
+                    raise PrinterCompletionTimeout(
+                        f"Print completion not confirmed within {timeout:.0f}s "
+                        f"(copies={copies}, status poll unanswered, "
+                        f"page_index={self._last_page_index})"
+                    ) from err
+                await sleep(poll_interval)
+                continue
+            await self._check_print_cancelled()
             _LOGGER.debug("Status: %s", status)
             page = status.get("page", 0)
             progress = status.get("progress", 0)
-            if progress < 100:
+            if progress < 100 or (previous_page is not None and page > previous_page):
                 started = True
+            previous_page = page
             if started and page >= copies:
                 break
             # Printers that never bump the page counter (single-copy only).
+            # Print progress can reach 100 while the label is still being printed
+            # and fed (D110: page=0 progress1=100 progress2=0); END_PRINT then is
+            # rejected and the job stops mid-label. Wait for the feed to finish, or
+            # for a short settle on models that never report feed progress. D110
+            # reports no feed progress, so it ends via a page bump (page >= copies
+            # above) or the settle (longer with require_page, for the D110 task).
+            if progress < 100:
+                print_done_at = None
             if started and copies <= 1 and progress >= 100:
-                break
-            if time.time() - start_time > timeout:
-                _LOGGER.warning(
-                    "Print completion not confirmed within %.0fs "
-                    "(copies=%s, last status: %s, page_index=%s)",
-                    timeout,
-                    copies,
-                    status,
-                    self._last_page_index,
+                if not require_page and status.get("page_feed_progress", 0) >= 100:
+                    break
+                settle = (
+                    PRINT_SETTLE_REQUIRE_PAGE_SECONDS
+                    if require_page
+                    else PRINT_SETTLE_SECONDS
                 )
-                break
+                if print_done_at is None:
+                    print_done_at = time.monotonic()
+                elif time.monotonic() - print_done_at >= settle:
+                    break
+            if time.monotonic() - start_time > timeout:
+                raise PrinterCompletionTimeout(
+                    f"Print completion not confirmed within {timeout:.0f}s "
+                    f"(copies={copies}, last status: {status}, "
+                    f"page_index={self._last_page_index})"
+                )
             await sleep(poll_interval)
         return status
 
@@ -1352,6 +1669,7 @@ class PrinterClient:
             b"\x01",
             resp_codes={208},
         )
+        self._print_task_active = False
         return True
 
     async def printer_reset(self) -> bool:

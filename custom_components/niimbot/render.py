@@ -9,7 +9,7 @@ from imagespec import render, RenderContext, RenderError
 def _make_context(hass, *, default_font, palette):
     def font_resolver(name):
         base_name = os.path.basename(name)
-        
+
         # 1. Check local niimbot components fonts/ directory
         local_font_dir = os.path.join(os.path.dirname(__file__), "fonts")
         local_path = os.path.join(local_font_dir, base_name)
@@ -42,6 +42,9 @@ def _make_context(hass, *, default_font, palette):
     )
 
 
+DEFAULT_RENDER_WIDTH = 400
+
+
 def render_image(entity_id, service, hass, defaults: dict | None = None):
     """Render a label image from the print service payload.
 
@@ -53,7 +56,7 @@ def render_image(entity_id, service, hass, defaults: dict | None = None):
         width = (
             service.data["width"]
             if "width" in service.data
-            else defaults.get("width", 400)
+            else defaults.get("width", DEFAULT_RENDER_WIDTH)
         )
         height = (
             service.data["height"]

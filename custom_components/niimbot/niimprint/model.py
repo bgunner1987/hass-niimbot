@@ -8,9 +8,11 @@ class PrintGeneration(Enum):
     V4 = "V4"
     V5 = "V5"
 
+
 class PrintDirection(Enum):
     TOP = "top"
     LEFT = "left"
+
 
 class LabelType(Enum):
     WITH_GAPS = "WithGaps"
@@ -22,11 +24,13 @@ class LabelType(Enum):
     PVC_TAG = "PvcTag"
     PERFORATED = "Perforated"
 
+
 class RfidClass(Enum):
     NONE = "none"
     LABEL = "label"
     RIBBON = "ribbon"
     LABEL_RIBBON = "label_ribbon"
+
 
 class PrinterModel(Enum):
     UNKNOWN = "UNKNOWN"
@@ -111,6 +115,7 @@ class PrinterModel(Enum):
     K4 = "K4"
     A1_PRO = "A1_PRO"
 
+
 class PrinterModelMeta(TypedDict):
     model: PrinterModel
     id: list[int]
@@ -126,6 +131,7 @@ class PrinterModelMeta(TypedDict):
     printheadPixelsEstimated: NotRequired[bool]
     isSupportCalibration: NotRequired[bool]
 
+
 modelsLibrary: list[PrinterModelMeta] = [
     {
         "model": PrinterModel.B3S_P,
@@ -134,7 +140,12 @@ modelsLibrary: list[PrinterModelMeta] = [
         "dpi": 203,
         "printDirection": PrintDirection.TOP,
         "printheadPixels": 576,
-        "paperTypes": [LabelType.WITH_GAPS, LabelType.BLACK, LabelType.CONTINUOUS, LabelType.TRANSPARENT],
+        "paperTypes": [
+            LabelType.WITH_GAPS,
+            LabelType.BLACK,
+            LabelType.CONTINUOUS,
+            LabelType.TRANSPARENT,
+        ],
     },
     {
         "model": PrinterModel.T2S,
@@ -185,7 +196,12 @@ modelsLibrary: list[PrinterModelMeta] = [
         "dpi": 300,
         "printDirection": PrintDirection.TOP,
         "printheadPixels": 591,
-        "paperTypes": [LabelType.WITH_GAPS, LabelType.BLACK, LabelType.CONTINUOUS, LabelType.TRANSPARENT],
+        "paperTypes": [
+            LabelType.WITH_GAPS,
+            LabelType.BLACK,
+            LabelType.CONTINUOUS,
+            LabelType.TRANSPARENT,
+        ],
     },
     {
         "model": PrinterModel.B2_PRO,
@@ -236,7 +252,12 @@ modelsLibrary: list[PrinterModelMeta] = [
         "dpi": 300,
         "printDirection": PrintDirection.TOP,
         "printheadPixels": 567,
-        "paperTypes": [LabelType.WITH_GAPS, LabelType.TRANSPARENT, LabelType.CONTINUOUS, LabelType.BLACK],
+        "paperTypes": [
+            LabelType.WITH_GAPS,
+            LabelType.TRANSPARENT,
+            LabelType.CONTINUOUS,
+            LabelType.BLACK,
+        ],
     },
     {
         "model": PrinterModel.HI_D110,
@@ -263,7 +284,12 @@ modelsLibrary: list[PrinterModelMeta] = [
         "dpi": 300,
         "printDirection": PrintDirection.TOP,
         "printheadPixels": 591,
-        "paperTypes": [LabelType.WITH_GAPS, LabelType.TRANSPARENT, LabelType.BLACK, LabelType.BLACK_MARK_GAP],
+        "paperTypes": [
+            LabelType.WITH_GAPS,
+            LabelType.TRANSPARENT,
+            LabelType.BLACK,
+            LabelType.BLACK_MARK_GAP,
+        ],
     },
     {
         "model": PrinterModel.A20,
@@ -339,12 +365,20 @@ modelsLibrary: list[PrinterModelMeta] = [
     },
     {
         "model": PrinterModel.B21S,
-        "generation": PrintGeneration.D110,
+        # B21S hw 40.1 / fw 40.36 acks the D110 sequence and feeds the label but
+        # prints it blank (#153). It prints with niimbluelib's B1 task
+        # (printStart7b + setPageSize6b), i.e. the V4 sequence.
+        "generation": PrintGeneration.V4,
         "id": [777],
         "dpi": 203,
         "printDirection": PrintDirection.TOP,
         "printheadPixels": 384,
-        "paperTypes": [LabelType.WITH_GAPS, LabelType.BLACK, LabelType.CONTINUOUS, LabelType.TRANSPARENT],
+        "paperTypes": [
+            LabelType.WITH_GAPS,
+            LabelType.BLACK,
+            LabelType.CONTINUOUS,
+            LabelType.TRANSPARENT,
+        ],
     },
     {
         "model": PrinterModel.B21_L2B,
@@ -461,7 +495,12 @@ modelsLibrary: list[PrinterModelMeta] = [
         "dpi": 203,
         "printDirection": PrintDirection.TOP,
         "printheadPixels": 384,
-        "paperTypes": [LabelType.WITH_GAPS, LabelType.CONTINUOUS, LabelType.TRANSPARENT, LabelType.BLACK],
+        "paperTypes": [
+            LabelType.WITH_GAPS,
+            LabelType.CONTINUOUS,
+            LabelType.TRANSPARENT,
+            LabelType.BLACK,
+        ],
     },
     {
         "model": PrinterModel.Z401,
@@ -507,7 +546,12 @@ modelsLibrary: list[PrinterModelMeta] = [
         "dpi": 203,
         "printDirection": PrintDirection.TOP,
         "printheadPixels": 384,
-        "paperTypes": [LabelType.WITH_GAPS, LabelType.BLACK, LabelType.CONTINUOUS, LabelType.PERFORATED],
+        "paperTypes": [
+            LabelType.WITH_GAPS,
+            LabelType.BLACK,
+            LabelType.CONTINUOUS,
+            LabelType.PERFORATED,
+        ],
     },
     {
         "model": PrinterModel.JC_M90,
@@ -516,7 +560,12 @@ modelsLibrary: list[PrinterModelMeta] = [
         "dpi": 203,
         "printDirection": PrintDirection.TOP,
         "printheadPixels": 384,
-        "paperTypes": [LabelType.WITH_GAPS, LabelType.BLACK, LabelType.CONTINUOUS, LabelType.PERFORATED],
+        "paperTypes": [
+            LabelType.WITH_GAPS,
+            LabelType.BLACK,
+            LabelType.CONTINUOUS,
+            LabelType.PERFORATED,
+        ],
     },
     {
         "model": PrinterModel.JCB3S,
@@ -525,7 +574,12 @@ modelsLibrary: list[PrinterModelMeta] = [
         "dpi": 203,
         "printDirection": PrintDirection.TOP,
         "printheadPixels": 576,
-        "paperTypes": [LabelType.WITH_GAPS, LabelType.BLACK, LabelType.CONTINUOUS, LabelType.TRANSPARENT],
+        "paperTypes": [
+            LabelType.WITH_GAPS,
+            LabelType.BLACK,
+            LabelType.CONTINUOUS,
+            LabelType.TRANSPARENT,
+        ],
     },
     {
         "model": PrinterModel.B203,
@@ -543,7 +597,12 @@ modelsLibrary: list[PrinterModelMeta] = [
         "dpi": 203,
         "printDirection": PrintDirection.TOP,
         "printheadPixels": 384,
-        "paperTypes": [LabelType.WITH_GAPS, LabelType.BLACK, LabelType.CONTINUOUS, LabelType.PERFORATED],
+        "paperTypes": [
+            LabelType.WITH_GAPS,
+            LabelType.BLACK,
+            LabelType.CONTINUOUS,
+            LabelType.PERFORATED,
+        ],
     },
     {
         "model": PrinterModel.D110,
@@ -561,7 +620,12 @@ modelsLibrary: list[PrinterModelMeta] = [
         "dpi": 203,
         "printDirection": PrintDirection.TOP,
         "printheadPixels": 384,
-        "paperTypes": [LabelType.WITH_GAPS, LabelType.BLACK, LabelType.CONTINUOUS, LabelType.TRANSPARENT],
+        "paperTypes": [
+            LabelType.WITH_GAPS,
+            LabelType.BLACK,
+            LabelType.CONTINUOUS,
+            LabelType.TRANSPARENT,
+        ],
     },
     {
         "model": PrinterModel.D101,
@@ -606,7 +670,12 @@ modelsLibrary: list[PrinterModelMeta] = [
         "dpi": 203,
         "printDirection": PrintDirection.TOP,
         "printheadPixels": 384,
-        "paperTypes": [LabelType.WITH_GAPS, LabelType.BLACK, LabelType.CONTINUOUS, LabelType.PERFORATED],
+        "paperTypes": [
+            LabelType.WITH_GAPS,
+            LabelType.BLACK,
+            LabelType.CONTINUOUS,
+            LabelType.PERFORATED,
+        ],
     },
     {
         "model": PrinterModel.B50W,
@@ -615,7 +684,12 @@ modelsLibrary: list[PrinterModelMeta] = [
         "dpi": 203,
         "printDirection": PrintDirection.TOP,
         "printheadPixels": 384,
-        "paperTypes": [LabelType.WITH_GAPS, LabelType.BLACK, LabelType.CONTINUOUS, LabelType.PERFORATED],
+        "paperTypes": [
+            LabelType.WITH_GAPS,
+            LabelType.BLACK,
+            LabelType.CONTINUOUS,
+            LabelType.PERFORATED,
+        ],
     },
     {
         "model": PrinterModel.T7,
@@ -624,7 +698,12 @@ modelsLibrary: list[PrinterModelMeta] = [
         "dpi": 203,
         "printDirection": PrintDirection.TOP,
         "printheadPixels": 384,
-        "paperTypes": [LabelType.WITH_GAPS, LabelType.BLACK, LabelType.CONTINUOUS, LabelType.PERFORATED],
+        "paperTypes": [
+            LabelType.WITH_GAPS,
+            LabelType.BLACK,
+            LabelType.CONTINUOUS,
+            LabelType.PERFORATED,
+        ],
     },
     {
         "model": PrinterModel.T8,
@@ -633,7 +712,12 @@ modelsLibrary: list[PrinterModelMeta] = [
         "dpi": 300,
         "printDirection": PrintDirection.TOP,
         "printheadPixels": 567,
-        "paperTypes": [LabelType.WITH_GAPS, LabelType.BLACK, LabelType.CONTINUOUS, LabelType.PERFORATED],
+        "paperTypes": [
+            LabelType.WITH_GAPS,
+            LabelType.BLACK,
+            LabelType.CONTINUOUS,
+            LabelType.PERFORATED,
+        ],
     },
     {
         "model": PrinterModel.B3S,
@@ -642,7 +726,12 @@ modelsLibrary: list[PrinterModelMeta] = [
         "dpi": 203,
         "printDirection": PrintDirection.TOP,
         "printheadPixels": 576,
-        "paperTypes": [LabelType.WITH_GAPS, LabelType.BLACK, LabelType.CONTINUOUS, LabelType.TRANSPARENT],
+        "paperTypes": [
+            LabelType.WITH_GAPS,
+            LabelType.BLACK,
+            LabelType.CONTINUOUS,
+            LabelType.TRANSPARENT,
+        ],
     },
     {
         "model": PrinterModel.B3,
@@ -651,7 +740,12 @@ modelsLibrary: list[PrinterModelMeta] = [
         "dpi": 203,
         "printDirection": PrintDirection.TOP,
         "printheadPixels": 600,
-        "paperTypes": [LabelType.WITH_GAPS, LabelType.BLACK, LabelType.CONTINUOUS, LabelType.TRANSPARENT],
+        "paperTypes": [
+            LabelType.WITH_GAPS,
+            LabelType.BLACK,
+            LabelType.CONTINUOUS,
+            LabelType.TRANSPARENT,
+        ],
     },
     {
         "model": PrinterModel.B18,
@@ -693,7 +787,13 @@ modelsLibrary: list[PrinterModelMeta] = [
         "dpi": 203,
         "printDirection": PrintDirection.TOP,
         "printheadPixels": 384,
-        "paperTypes": [LabelType.WITH_GAPS, LabelType.BLACK, LabelType.CONTINUOUS, LabelType.PERFORATED, LabelType.TRANSPARENT],
+        "paperTypes": [
+            LabelType.WITH_GAPS,
+            LabelType.BLACK,
+            LabelType.CONTINUOUS,
+            LabelType.PERFORATED,
+            LabelType.TRANSPARENT,
+        ],
     },
     {
         "model": PrinterModel.B50,
@@ -702,7 +802,12 @@ modelsLibrary: list[PrinterModelMeta] = [
         "dpi": 203,
         "printDirection": PrintDirection.TOP,
         "printheadPixels": 400,
-        "paperTypes": [LabelType.WITH_GAPS, LabelType.BLACK, LabelType.CONTINUOUS, LabelType.PERFORATED],
+        "paperTypes": [
+            LabelType.WITH_GAPS,
+            LabelType.BLACK,
+            LabelType.CONTINUOUS,
+            LabelType.PERFORATED,
+        ],
     },
     {
         "model": PrinterModel.ET10,
@@ -740,7 +845,11 @@ modelsLibrary: list[PrinterModelMeta] = [
         "dpi": 203,
         "printDirection": PrintDirection.LEFT,
         "printheadPixels": 96,
-        "paperTypes": [LabelType.WITH_GAPS, LabelType.CONTINUOUS, LabelType.TRANSPARENT],
+        "paperTypes": [
+            LabelType.WITH_GAPS,
+            LabelType.CONTINUOUS,
+            LabelType.TRANSPARENT,
+        ],
         "printheadPixelsEstimated": True,
     },
     {
@@ -750,7 +859,12 @@ modelsLibrary: list[PrinterModelMeta] = [
         "dpi": 300,
         "printDirection": PrintDirection.TOP,
         "printheadPixels": 591,
-        "paperTypes": [LabelType.WITH_GAPS, LabelType.TRANSPARENT, LabelType.BLACK, LabelType.BLACK_MARK_GAP],
+        "paperTypes": [
+            LabelType.WITH_GAPS,
+            LabelType.TRANSPARENT,
+            LabelType.BLACK,
+            LabelType.BLACK_MARK_GAP,
+        ],
         "printheadPixelsEstimated": True,
     },
     {
@@ -800,7 +914,12 @@ modelsLibrary: list[PrinterModelMeta] = [
         "dpi": 300,
         "printDirection": PrintDirection.TOP,
         "printheadPixels": 851,
-        "paperTypes": [LabelType.WITH_GAPS, LabelType.TRANSPARENT, LabelType.BLACK, LabelType.BLACK_MARK_GAP],
+        "paperTypes": [
+            LabelType.WITH_GAPS,
+            LabelType.TRANSPARENT,
+            LabelType.BLACK,
+            LabelType.BLACK_MARK_GAP,
+        ],
         "printheadPixelsEstimated": True,
     },
     {
@@ -810,7 +929,12 @@ modelsLibrary: list[PrinterModelMeta] = [
         "dpi": 300,
         "printDirection": PrintDirection.TOP,
         "printheadPixels": 851,
-        "paperTypes": [LabelType.WITH_GAPS, LabelType.TRANSPARENT, LabelType.BLACK, LabelType.BLACK_MARK_GAP],
+        "paperTypes": [
+            LabelType.WITH_GAPS,
+            LabelType.TRANSPARENT,
+            LabelType.BLACK,
+            LabelType.BLACK_MARK_GAP,
+        ],
         "printheadPixelsEstimated": True,
     },
     {
@@ -943,9 +1067,14 @@ _CAPABILITIES_BY_ID: dict[int, tuple[RfidClass, int, int, int, bool]] = {
 _DEFAULT_CAPS = (RfidClass.NONE, 1, 5, 3, False)
 
 
+# B21S firmware NAKs PrintTestPage (0x5A) and both calibration commands (0x8E/0x59)
+# even though the vendor metadata advertises calibration (issue #153).
+_NO_MAINTENANCE_COMMANDS = frozenset({PrinterModel.B21S, PrinterModel.B21S_C2B})
+
+
 def supports_calibration(meta: PrinterModelMeta | None) -> bool:
     """Return True if vendor marks the model as supporting paper calibration (0x8E)."""
-    if meta is None:
+    if meta is None or meta.get("model") in _NO_MAINTENANCE_COMMANDS:
         return False
     return meta.get("isSupportCalibration", False)
 
@@ -985,7 +1114,7 @@ def supports_print_test_page(meta: PrinterModelMeta | None) -> bool:
     """Return False for models known to reject PrintTestPage (0x5A)."""
     if meta is None:
         return False
-    return meta.get("model") not in _B1_FAMILY
+    return meta.get("model") not in _B1_FAMILY | _NO_MAINTENANCE_COMMANDS
 
 
 _LABEL_TYPE_NAMES = {
@@ -1122,6 +1251,39 @@ def default_label_type_code(meta: PrinterModelMeta | None) -> int:
     return 1 if 1 in supported else supported[0]
 
 
+def density_range(meta: PrinterModelMeta | None) -> tuple[int, int, int]:
+    """Return ``(min, max, default)`` print density for the model.
+
+    Falls back to the common 1-5 / default 3 when the model is unknown or the
+    vendor table has no entry for it. Mirrors the defaults used by
+    ``PrinterClient.print_image``.
+    """
+    if meta is None:
+        return 1, 5, 3
+    return (
+        meta.get("densityMin", 1),
+        meta.get("densityMax", 5),
+        meta.get("densityDefault", 3),
+    )
+
+
+def resolve_density(meta: PrinterModelMeta | None, requested: int | None) -> int:
+    """Return the density to print with, or raise ValueError when out of range.
+
+    ``None`` picks the model's default so a printer whose range does not
+    include 3 (e.g. min 6) still prints without an explicit value.
+    """
+    density_min, density_max, density_default = density_range(meta)
+    if requested is None:
+        return density_default
+    if not density_min <= requested <= density_max:
+        raise ValueError(
+            f"Density {requested} is not supported for this printer "
+            f"(supported range: {density_min}-{density_max})"
+        )
+    return requested
+
+
 def supports_label_rfid(rfid: RfidClass | None) -> bool:
     return rfid in (RfidClass.LABEL, RfidClass.LABEL_RIBBON)
 
@@ -1147,12 +1309,35 @@ def _enrich_meta(meta: PrinterModelMeta) -> PrinterModelMeta:
     return out
 
 
-def get_printer_meta_by_id(printer_id: int) -> PrinterModelMeta | None:
-    """Look up printer metadata by model ID. First matching model entry in modelsLibrary wins."""
+# Models that share a protocol ID with another model and are only selected when
+# the BLE advertised name starts with one of these prefixes (lowercase).
+_BLE_NAME_PREFIXES: dict[PrinterModel, tuple[str, ...]] = {
+    PrinterModel.HI_NB_D11: ("hi-nb",),
+}
+
+
+def get_printer_meta_by_id(
+    printer_id: int, name: str | None = None
+) -> PrinterModelMeta | None:
+    """Look up printer metadata by model ID.
+
+    First matching entry in modelsLibrary wins, except that entries listed in
+    _BLE_NAME_PREFIXES are chosen only when ``name`` matches one of their prefixes
+    (e.g. ID 512 is both D11 and Hi-NB-D11).
+    """
+    lowered = (name or "").lower()
+    fallback = None
     for model in modelsLibrary:
-        if printer_id in model["id"]:
+        if printer_id not in model["id"]:
+            continue
+        prefixes = _BLE_NAME_PREFIXES.get(model["model"])
+        if prefixes is None:
             return _enrich_meta(model)
-    return None
+        if lowered.startswith(prefixes):
+            return _enrich_meta(model)
+        fallback = fallback or model
+    return _enrich_meta(fallback) if fallback else None
+
 
 def get_printer_meta_by_model(model: PrinterModel) -> PrinterModelMeta | None:
     for m in modelsLibrary:
@@ -1164,16 +1349,53 @@ def get_printer_meta_by_model(model: PrinterModel) -> PrinterModelMeta | None:
 # Note: D41 / D61 / Dxx also have rfidNotSupportVersions in the vendor database,
 # but lack protocol model IDs so they cannot be keyed by ID in this table.
 _RFID_UNSUPPORTED_FIRMWARE: dict[int, frozenset[str]] = {
-    512: frozenset({
-        "1.01", "1.04", "1.05", "1.06", "1.07", "1.08", "1.09",
-        "2.02", "2.03", "2.08", "2.09", "2.14", "2.15", "2.16",
-    }),
-    777: frozenset({
-        "1.01", "1.02", "1.03", "1.04", "2.01", "2.02", "2.03", "2.04",
-        "2.05", "2.06", "2.07", "2.08", "2.09", "3.01", "5.01", "5.02",
-        "6.00", "10.01", "20.01", "21.01", "30.01", "31.01", "32.01",
-        "33.01", "35.01",
-    }),
+    512: frozenset(
+        {
+            "1.01",
+            "1.04",
+            "1.05",
+            "1.06",
+            "1.07",
+            "1.08",
+            "1.09",
+            "2.02",
+            "2.03",
+            "2.08",
+            "2.09",
+            "2.14",
+            "2.15",
+            "2.16",
+        }
+    ),
+    777: frozenset(
+        {
+            "1.01",
+            "1.02",
+            "1.03",
+            "1.04",
+            "2.01",
+            "2.02",
+            "2.03",
+            "2.04",
+            "2.05",
+            "2.06",
+            "2.07",
+            "2.08",
+            "2.09",
+            "3.01",
+            "5.01",
+            "5.02",
+            "6.00",
+            "10.01",
+            "20.01",
+            "21.01",
+            "30.01",
+            "31.01",
+            "32.01",
+            "33.01",
+            "35.01",
+        }
+    ),
 }
 _RFID_UNSUPPORTED_FIRMWARE[771] = _RFID_UNSUPPORTED_FIRMWARE[777]
 _RFID_UNSUPPORTED_FIRMWARE[775] = _RFID_UNSUPPORTED_FIRMWARE[777]
@@ -1203,4 +1425,3 @@ def rfid_supported_on_firmware(
         ver_str = f"{int(v)}.{round((v - int(v)) * 100):02d}"
 
     return ver_str not in unsupported
-

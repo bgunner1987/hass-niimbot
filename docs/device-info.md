@@ -81,7 +81,7 @@ The single-byte case must be shifted, not used directly:
 
 ```python
 if len(data) == 1:
-    model_id = data[0] << 8      # 0x02 -> 512 (D11), not 2
+    model_id = data[0] << 8  # 0x02 -> 512 (D11), not 2
 else:
     model_id = int.from_bytes(data[:2], "big")
 ```
@@ -94,7 +94,7 @@ rather than an error.
 Two bytes, but **the format is not consistent across models.** Two readings are plausible:
 
 ```python
-v1 = data[0] + data[1] / 100          # 03 1D -> 3.29
+v1 = data[0] + data[1] / 100  # 03 1D -> 3.29
 v2 = (data[0] * 256 + data[1]) / 100  # 03 1D -> 7.81
 ```
 
@@ -184,10 +184,10 @@ from `data[8]`.
 On these model IDs the lid bit is reversed and must be flipped after parsing:
 
 ```
-272, 273, 274, 512, 513, 514, 1792, 2304, 2560, 3584, 3840, 4352, 5120
+272, 273, 274, 512, 513, 514, 1792, 2304, 2320, 2560, 3584, 3840, 4352, 5120
 ```
 
-B3S_P, A8_P, S6_P, D11, Fust, D11S, B16, D110, D101, B18, H1, H1S, C1.
+B3S_P, A8_P, S6_P, D11, Fust, D11S, B16, D110, D110_M, D101, B18, H1, H1S, C1.
 
 ### Advanced2 response (`0xD9`)
 

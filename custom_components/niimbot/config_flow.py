@@ -12,7 +12,7 @@ from homeassistant.components.bluetooth import (
 from homeassistant.core import callback
 from homeassistant.config_entries import (
     ConfigFlow,
-    OptionsFlowWithReload,
+    OptionsFlow,
     ConfigFlowResult,
 )
 from homeassistant.const import CONF_ADDRESS, CONF_SCAN_INTERVAL
@@ -23,13 +23,11 @@ from homeassistant.helpers.selector import (
 )
 
 from .const import (
-    CONF_WAIT_BETWEEN_EACH_PRINT_LINE,
-    CONF_CONFIRM_EVERY_NTH_PRINT_LINE,
+    CONF_ALLOW_AI_PRINTING,
     CONF_KEEP_CONNECTION,
     CONF_USE_CLOUD_LABEL_INFO,
+    DEFAULT_ALLOW_AI_PRINTING,
     DEFAULT_SCAN_INTERVAL,
-    DEFAULT_WAIT_BETWEEN_EACH_PRINT_LINE,
-    DEFAULT_CONFIRM_EVERY_NTH_PRINT_LINE,
     DEFAULT_KEEP_CONNECTION,
     DEFAULT_USE_CLOUD_LABEL_INFO,
     DOMAIN,
@@ -50,34 +48,14 @@ OPTIONS_SCHEMA = {
             unit_of_measurement="seconds",
         )
     ),
-    vol.Required(
-        CONF_WAIT_BETWEEN_EACH_PRINT_LINE,
-        default=DEFAULT_WAIT_BETWEEN_EACH_PRINT_LINE,
-    ): NumberSelector(
-        NumberSelectorConfig(
-            min=0,
-            max=1000,
-            step=1,
-            mode=NumberSelectorMode.BOX,
-            unit_of_measurement="milliseconds",
-        )
-    ),
-    vol.Required(
-        CONF_CONFIRM_EVERY_NTH_PRINT_LINE,
-        default=DEFAULT_CONFIRM_EVERY_NTH_PRINT_LINE,
-    ): NumberSelector(
-        NumberSelectorConfig(
-            min=1,
-            max=512,
-            step=1,
-            mode=NumberSelectorMode.BOX,
-            unit_of_measurement="lines",
-        )
-    ),
     vol.Required(CONF_KEEP_CONNECTION, default=DEFAULT_KEEP_CONNECTION): bool,
-    vol.Required(
-        CONF_USE_CLOUD_LABEL_INFO, default=DEFAULT_USE_CLOUD_LABEL_INFO
-    ): bool,
+    vol.Required(CONF_USE_CLOUD_LABEL_INFO, default=DEFAULT_USE_CLOUD_LABEL_INFO): bool,
+}
+
+
+# Only in the options flow: a new printer never lets an AI agent print.
+AI_OPTIONS_SCHEMA = {
+    vol.Required(CONF_ALLOW_AI_PRINTING, default=DEFAULT_ALLOW_AI_PRINTING): bool,
 }
 
 
@@ -93,12 +71,16 @@ NIIMBOT_NAME_PREFIXES = (
     "A63",
     "B1-",
     "B1_",
+    "B1 Pro",
     "B18",
     "B2-",
     "B2_",
+    "B2 Pro",
     "B21",
     "B3S",
     "D11",
+    "M2_",
+    "N1-",
     "T2S",
     "NIIMBOT",
 )
@@ -109,7 +91,7 @@ def _name_looks_like_niimbot(name: str | None, address: str | None = None) -> bo
     if not name or (address and name == address):
         return False
     upper = name.upper()
-    return any(upper.startswith(prefix) for prefix in NIIMBOT_NAME_PREFIXES)
+    return any(upper.startswith(prefix.upper()) for prefix in NIIMBOT_NAME_PREFIXES)
 
 
 def _discovery_display_name(discovery_info: BluetoothServiceInfo) -> str:
@@ -139,7 +121,7 @@ class NiimbotConfigFlow(ConfigFlow, domain=DOMAIN):
         self, discovery_info: BluetoothServiceInfo
     ) -> ConfigFlowResult:
         """Handle the bluetooth discovery step."""
-        _LOGGER.debug("Discovered BT device: %s", discovery_info)
+        _LOGGER.debug("Discovered a Niimbot Bluetooth advertisement")
         await self.async_set_unique_id(discovery_info.address)
         self._abort_if_unique_id_configured()
 
@@ -219,7 +201,7 @@ class NiimbotConfigFlow(ConfigFlow, domain=DOMAIN):
         return OptionsFlowHandler()
 
 
-class OptionsFlowHandler(OptionsFlowWithReload):
+class OptionsFlowHandler(OptionsFlow):
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
@@ -227,12 +209,18 @@ class OptionsFlowHandler(OptionsFlowWithReload):
         if user_input is not None:
             return self.async_create_entry(title="", data=user_input)
 
-        # options가 비어있으면 data에서 가져옴
-        suggested_values = {**self.config_entry.data, **self.config_entry.options}
+        # options가 비어있으면 data에서 가져옴. The AI opt-in is read from the
+        # options only: a stray key in entry.data must not pre-tick it.
+        data = {
+            key: value
+            for key, value in self.config_entry.data.items()
+            if key != CONF_ALLOW_AI_PRINTING
+        }
+        suggested_values = {**data, **self.config_entry.options}
 
         return self.async_show_form(
             step_id="init",
             data_schema=self.add_suggested_values_to_schema(
-                vol.Schema(OPTIONS_SCHEMA), suggested_values
+                vol.Schema(OPTIONS_SCHEMA | AI_OPTIONS_SCHEMA), suggested_values
             ),
         )
