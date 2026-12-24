@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Look up the printer's device per config entry (`async_get_device_by_connection`) when syncing model, firmware and serial into the device registry. Home Assistant 2026.10+ logs a deprecation warning for the old `async_get_device` lookup and removes it in 2027.8; older releases keep using the old call (same fix as eigger/hass-niimbot#194).
+
 ## 5.0.1
 
 - Sync with eigger/hass-niimbot 5.0.1, the original repository's current stable release.

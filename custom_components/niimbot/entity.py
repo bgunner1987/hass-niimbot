@@ -36,7 +36,9 @@ _DEVICE_FIELDS = ("model", "hw_version", "sw_version", "serial_number")
 
 
 @callback
-def async_sync_device_registry(hass: HomeAssistant, ble_data: BLEData) -> None:
+def async_sync_device_registry(
+    hass: HomeAssistant, ble_data: BLEData, config_entry_id: str | None = None
+) -> None:
     """Push newly learned model/firmware/serial into the device registry.
 
     The values only exist after the first successful connection, which may be
@@ -44,9 +46,14 @@ def async_sync_device_registry(hass: HomeAssistant, ble_data: BLEData) -> None:
     never overwrite known ones, and the registry is only touched on change.
     """
     registry = dr.async_get(hass)
-    device = registry.async_get_device(
-        connections={(CONNECTION_BLUETOOTH, ble_data.address)}
-    )
+    connection = (CONNECTION_BLUETOOTH, ble_data.address)
+    # Home Assistant 2026.x deprecates the lookup without a config entry (connections
+    # are no longer unique across entries, removal in 2027.8); older releases only
+    # have the old call.
+    if config_entry_id and hasattr(registry, "async_get_device_by_connection"):
+        device = registry.async_get_device_by_connection(connection, config_entry_id)
+    else:
+        device = registry.async_get_device(connections={connection})
     if device is None:
         return
     changes = {

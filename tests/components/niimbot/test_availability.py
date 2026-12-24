@@ -124,8 +124,8 @@ async def test_registry_never_overwritten_with_empty(
     registry = dr.async_get(hass)
     empty = type(device.ble_data)(address=ADDRESS)
     with patch.object(registry, "async_update_device") as update:
-        async_sync_device_registry(hass, empty)
-        async_sync_device_registry(hass, device.ble_data)  # unchanged
+        async_sync_device_registry(hass, empty, entry.entry_id)
+        async_sync_device_registry(hass, device.ble_data, entry.entry_id)  # unchanged
     update.assert_not_called()
     assert device_of(hass, entry_id=entry.entry_id).model == known.model
 
