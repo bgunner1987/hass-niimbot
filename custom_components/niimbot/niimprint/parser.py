@@ -1,12 +1,14 @@
-"""Parser for Niimbot BLE devices"""
+"""Parser for Niimbot BLE devices."""
 
 import asyncio
+from collections.abc import AsyncIterator, Awaitable, Callable
 import contextlib
 import dataclasses
 import logging
 import time
-from collections.abc import AsyncIterator, Callable
+from typing import Any
 
+from bleak import BleakClient
 from bleak.backends.device import BLEDevice
 from blesession import (
     DISCONNECT_TIMEOUT_S,
@@ -16,12 +18,11 @@ from blesession import (
     error_text,
     stages,
 )
-
-# from logging import Logger
 from PIL import Image
 
 from .model import (
     PrinterModel,
+    PrinterModelMeta,
     consumable_type_name,
     default_label_type_code,
     get_printer_meta_by_id,
@@ -45,7 +46,7 @@ def _battery_percentage(
 ) -> int | None:
     if powerlevel is None:
         return None
-    # Advanced2 always reports a 0–4 charge bucket. The B1 Pro 0–100 special
+    # Advanced2 always reports a 0-4 charge bucket. The B1 Pro 0-100 special
     # case only applies to Advanced1 heartbeats.
     if model == PrinterModel.B1_PRO.name and variant != "advanced2":
         # The B1 Pro reports a direct 0-100 percentage in powerlevel
@@ -94,7 +95,7 @@ RIBBON_RFID_SENSOR_KEYS = (
 
 @dataclasses.dataclass
 class BLEData:
-    """Response data with information about the Niimbot device"""
+    """Response data with information about the Niimbot device."""
 
     hw_version: str = ""
     sw_version: str = ""
@@ -108,7 +109,7 @@ class BLEData:
     labeltype: int | None = None
     languagetype: int | None = None
     autoshutdowntime: int | None = None
-    devicetype: str = ""
+    devicetype: int | str = ""
     sensors: dict[str, str | float | None] = dataclasses.field(default_factory=dict)
 
 
@@ -118,12 +119,16 @@ class NiimbotDevice:
     """Data for Niimbot BLE sensors."""
 
     def __init__(
-        self, address, keep_connection=False, connection_sound_seed: bool | None = True
-    ):
+        self,
+        address: str,
+        keep_connection: bool = False,
+        connection_sound_seed: bool | None = True,
+    ) -> None:
+        """Hold the state of the printer at this address; does not connect."""
         self.address = address
         self.keep_connection = keep_connection
         self.lock = asyncio.Lock()
-        self.model = None
+        self.model: str | None = None
         self._ble_name: str | None = None
         # Seed from legacy use_sound config until the printer reports its state.
         self.connection_sound: bool | None = (
@@ -147,25 +152,26 @@ class NiimbotDevice:
                 "connection_sound": self.connection_sound,
             },
         )
-        self.client = None
+        self.client: BleakClient | None = None
         self._printer: PrinterClient | None = None
         self._heartbeat_payload: bytes | None = None
         self._last_rfid_uuid: str | None = None
         self._last_ribbon_uuid: str | None = None
-        self._rfid_attrs: dict = {}
-        self._ribbon_rfid_attrs: dict = {}
+        self.rfid_attrs: dict[str, Any] = {}
+        self.ribbon_rfid_attrs: dict[str, Any] = {}
         # Populated by the integration layer (__init__.py) when the optional
         # cloud label lookup is enabled and resolves the current barcode.
         # niimprint stays protocol-only and never makes network calls itself.
-        self._cloud_label_attrs: dict = {}
+        self.cloud_label_attrs: dict[str, Any] = {}
         # Latest cloud lookup status for the optional cloud_label_info sensor.
         # Keys: status, barcode, requested_at, source, plus LabelInfo fields when found.
-        self._cloud_lookup_state: dict = {}
+        self.cloud_lookup_state: dict[str, Any] = {}
         # Barcode the cloud lookup was last attempted for, so __init__.py does
         # not re-trigger a lookup every poll once one has been tried.
-        self._cloud_lookup_barcode: str | None = None
-        self._info_battery_bucket: int | None = None
+        self.cloud_lookup_barcode: str | None = None
+        self.info_battery_bucket: int | None = None
         self._info_loaded = False
+        self._identity_loaded = False
         self.last_error: str | None = None
         self.last_error_time: float | None = None
         # Set when _record_error runs inside a traced session, so the commit
@@ -173,12 +179,12 @@ class NiimbotDevice:
         self._error_from_session = False
         self._active_trace: SessionTrace | None = None
         # The ble_session() entered by _ensure_printer, exited by _release_printer.
-        self._open_session = None
+        self._open_session: contextlib.AbstractAsyncContextManager[Any] | None = None
         self.last_print_trace: SessionTrace | None = None
         self.last_print_error: BaseException | None = None
         self.last_error_trace: SessionTrace | None = None
         self.last_error_session_error: BaseException | None = None
-        self.last_error_report: dict | None = None
+        self.last_error_report: dict[str, Any] | None = None
         # Every session handed to ``callback_session`` is recorded: ``last`` is
         # the latest of any kind, ``of("print")`` the last print, and
         # ``failures`` / ``last_failure`` the counted failures (an asleep poll
@@ -187,11 +193,11 @@ class NiimbotDevice:
         self.callback_session: (
             Callable[[str, SessionTrace, BaseException | None], None] | None
         ) = None
-        self.pending_events: list[dict] = []
-        self.callback_connection = None
-        self.callback_printing = None
-        self.callback_error = None
-        self.callback_progress = None
+        self.pending_events: list[dict[str, Any]] = []
+        self.callback_connection: Callable[[], None] | None = None
+        self.callback_printing: Callable[[], None] | None = None
+        self.callback_error: Callable[[], None] | None = None
+        self.callback_progress: Callable[[], None] | None = None
         self._is_printing = False
         self._print_start_time: float | None = None
         self._print_end_time: float | None = None
@@ -203,54 +209,59 @@ class NiimbotDevice:
         self.heartbeat_variant: str | None = None
         self._warned_estimated_models: set[str] = set()
         self._warned_rfid_firmware: bool = False
-        super().__init__()
 
-    def get_model_meta(self):
+    def get_model_meta(self) -> PrinterModelMeta | None:
         """Return enriched model metadata when device type is known."""
-        if self.ble_data.devicetype in ("", None):
+        if self.ble_data.devicetype == "":
             return None
         try:
             return get_printer_meta_by_id(int(self.ble_data.devicetype), self._ble_name)
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             return None
 
     def supports_label_rfid(self) -> bool:
+        """Return whether the printer reads the tag of the label roll."""
         meta = self.get_model_meta()
         if meta is None:
             return False
         return supports_label_rfid(meta.get("rfid"))
 
     def supports_ribbon_rfid(self) -> bool:
+        """Return whether the printer reads the tag of the ribbon."""
         meta = self.get_model_meta()
         if meta is None:
             return False
         return supports_ribbon_rfid(meta.get("rfid"))
 
     def supports_calibration(self) -> bool:
+        """Return whether the vendor lists the model as calibratable."""
         meta = self.get_model_meta()
         if meta is None:
             return False
         return supports_calibration(meta)
 
     def supports_label_position_calibration(self) -> bool:
+        """Return whether the gap/mark sensor can be calibrated."""
         meta = self.get_model_meta()
         if meta is None:
             return False
         return supports_label_position_calibration(meta)
 
     def supports_height_calibration(self) -> bool:
+        """Return whether the roll feed can be calibrated."""
         meta = self.get_model_meta()
         if meta is None:
             return False
         return supports_height_calibration(meta)
 
     def supports_print_test_page(self) -> bool:
+        """Return whether the printer has a built-in test page."""
         meta = self.get_model_meta()
         if meta is None:
             return False
         return supports_print_test_page(meta)
 
-    def _apply_heartbeat(self, heartbeat: dict) -> None:
+    def _apply_heartbeat(self, heartbeat: dict[str, Any]) -> None:
         """Apply heartbeat data to sensors."""
         variant = heartbeat.get("variant")
         if variant:
@@ -272,7 +283,7 @@ class NiimbotDevice:
             if hb_key in heartbeat and heartbeat[hb_key] is not None:
                 self.ble_data.sensors[sensor_key] = heartbeat[hb_key]
 
-    def _apply_rfid_info(self, info: dict | None) -> None:
+    def _apply_rfid_info(self, info: dict[str, Any] | None) -> None:
         """Update RFID sensors from a tag read. Keeps previous values on None."""
         if info is None:
             return
@@ -294,7 +305,7 @@ class NiimbotDevice:
         type_code = info.get("type")
         if type_code is not None:
             self.ble_data.sensors["consumable_type"] = material_name(type_code)
-        self._rfid_attrs = {
+        self.rfid_attrs = {
             "serial": info.get("serial"),
             "capacity": info.get("capacity"),
             "type_code": type_code,
@@ -321,7 +332,7 @@ class NiimbotDevice:
         if new_uuid:
             self._last_rfid_uuid = new_uuid
 
-    def _apply_ribbon_rfid_info(self, info: dict | None) -> None:
+    def _apply_ribbon_rfid_info(self, info: dict[str, Any] | None) -> None:
         """Update ribbon RFID sensors from RfidInfo2. Keeps previous on None."""
         if info is None:
             return
@@ -341,7 +352,7 @@ class NiimbotDevice:
         self.ble_data.sensors["ribbon_sku"] = info.get("barcode")
         self.ble_data.sensors["ribbon_type"] = material_name(info.get("type"))
         self.ble_data.sensors["ribbon_tag_uuid"] = info.get("uuid")
-        self._ribbon_rfid_attrs = {
+        self.ribbon_rfid_attrs = {
             "serial": info.get("serial"),
             "capacity": info.get("capacity"),
             "type_code": info.get("type"),
@@ -350,17 +361,17 @@ class NiimbotDevice:
         if new_uuid:
             self._last_ribbon_uuid = new_uuid
 
-    def _notify_connection(self):
+    def _notify_connection(self) -> None:
         """Notify connection state change."""
         if self.callback_connection:
             self.callback_connection()
 
-    def _notify_printing(self):
+    def _notify_printing(self) -> None:
         """Notify printing state change."""
         if self.callback_printing:
             self.callback_printing()
 
-    def _notify_progress(self):
+    def _notify_progress(self) -> None:
         if self.callback_progress:
             self.callback_progress()
 
@@ -374,7 +385,7 @@ class NiimbotDevice:
         self.ble_data.sensors["print_progress"] = 0.0
         self._notify_progress()
 
-    def _notify_error(self):
+    def _notify_error(self) -> None:
         if self.callback_error:
             self.callback_error()
 
@@ -394,7 +405,7 @@ class NiimbotDevice:
         if not self._error_from_session:
             self._notify_error()
 
-    def _handle_print_progress(self, status: dict) -> None:
+    def _handle_print_progress(self, status: dict[str, Any]) -> None:
         progress = float(status.get("progress") or 0)
         page = int(status.get("page") or 0)
         # Printers often echo the previous job's 100% right after a new job
@@ -437,28 +448,29 @@ class NiimbotDevice:
         )
         client = await session.__aenter__()
         self._open_session = session
-        same_link = client is self.client and self._printer is not None
-        self.client = client
-        if same_link:
-            self._printer._heartbeat_payload = self._heartbeat_payload
+        if client is self.client and self._printer is not None:
+            self._printer.heartbeat_payload = self._heartbeat_payload
             return self._printer
-        self._printer = PrinterClient(
-            self.client, heartbeat_payload=self._heartbeat_payload
-        )
+        self.client = client
+        printer = PrinterClient(client, heartbeat_payload=self._heartbeat_payload)
+        self._printer = printer
         try:
-            await self._timed("subscribe", self._printer.start_notify())
+            await self._timed("subscribe", printer.start_notify())
         except BaseException:
             self._printer = None
             raise
         self._notify_connection()
-        return self._printer
+        return printer
 
-    async def _timed(self, stage: str, awaitable):
-        """Await ``awaitable`` inside ``stage`` when a session trace is active."""
-        trace = self._active_trace
-        if trace is None:
-            return await awaitable
-        with trace.timed(stage):
+    def _stage(self, stage: str) -> contextlib.AbstractContextManager[Any]:
+        """Time ``stage`` when a session trace is active."""
+        if self._active_trace is None:
+            return contextlib.nullcontext()
+        return self._active_trace.timed(stage)
+
+    async def _timed[_T](self, stage: str, awaitable: Awaitable[_T]) -> _T:
+        """Await ``awaitable`` inside ``stage``."""
+        with self._stage(stage):
             return await awaitable
 
     async def _release_printer(self) -> None:
@@ -477,10 +489,9 @@ class NiimbotDevice:
             return
 
         if not self.keep_connection and self._printer is not None:
-            try:
+            # Best effort: the link is closed next.
+            with contextlib.suppress(Exception):
                 await self._printer.stop_notify()
-            except Exception:
-                pass
             self._printer = None
 
         try:
@@ -588,12 +599,12 @@ class NiimbotDevice:
         if self._is_printing:
             # 프린트 중: 현재까지 경과 시간
             return time.time() - self._print_start_time
-        elif self._print_end_time is not None:
+        if self._print_end_time is not None:
             # 프린트 완료: 총 소요 시간
             return self._print_end_time - self._print_start_time
         return 0.0
 
-    async def disconnect(self):
+    async def disconnect(self) -> None:
         """Disconnect from the BLE device.
 
         The disconnect is sent even when the client already reports itself
@@ -601,19 +612,20 @@ class NiimbotDevice:
         the link, and only a disconnect request releases its slot.
         """
         if self._printer is not None:
-            try:
-                await self._printer.stop_notify()
-            except Exception:
-                pass
-            finally:
-                self._printer = None
+            printer, self._printer = self._printer, None
+            with contextlib.suppress(Exception):
+                await printer.stop_notify()
         if self.client:
-            try:
+            # A link that is already gone, or a radio that does not answer.
+            with contextlib.suppress(Exception):
                 async with asyncio.timeout(DISCONNECT_TIMEOUT_S):
                     await self.client.disconnect()
-            except Exception:
-                pass
             self._notify_connection()
+
+    async def test_connection(self, ble_device: BLEDevice) -> None:
+        """Connect, subscribe and disconnect; raises when the printer does not answer."""
+        async with self.lock, self._operation(ble_device, "test"):
+            pass
 
     async def refresh_info(self, ble_device: BLEDevice) -> BLEData:
         """Force-refresh cached PrinterInfo settings."""
@@ -623,7 +635,7 @@ class NiimbotDevice:
             # Not "update": a user-triggered refresh that cannot connect is a
             # real failure, unlike the background poll finding the printer asleep.
             async with self._operation(ble_device, "refresh_info") as printer:
-                with self._active_trace.timed("info"):
+                with self._stage("info"):
                     await self._load_printer_info(printer, force=True)
             return self.ble_data
 
@@ -656,8 +668,8 @@ class NiimbotDevice:
         if autoshutdown is not None:
             self.ble_data.autoshutdowntime = int(autoshutdown)
         if battery_bucket is not None:
-            self._info_battery_bucket = int(battery_bucket)
-            self.ble_data.sensors["battery_bucket"] = self._info_battery_bucket
+            self.info_battery_bucket = int(battery_bucket)
+            self.ble_data.sensors["battery_bucket"] = self.info_battery_bucket
         if area is not None:
             self.ble_data.sensors["print_area"] = area
         if status_data is not None:
@@ -676,73 +688,64 @@ class NiimbotDevice:
 
     async def set_auto_shutdown(self, ble_device: BLEDevice, index: int) -> BLEData:
         """Write AutoShutdownTime and update the local cache."""
-        async with self.lock:
-            async with self._operation(ble_device, "settings") as printer:
-                with self._active_trace.timed("settings"):
-                    ok = await printer.set_auto_shutdown_time(index)
-                    if not ok:
-                        raise RuntimeError(
-                            f"Printer rejected auto shutdown index {index}"
-                        )
-                    self.ble_data.autoshutdowntime = int(index)
-            return self.ble_data
+        async with self.lock, self._operation(ble_device, "settings") as printer:
+            with self._stage("settings"):
+                ok = await printer.set_auto_shutdown_time(index)
+                if not ok:
+                    raise RuntimeError(f"Printer rejected auto shutdown index {index}")
+                self.ble_data.autoshutdowntime = int(index)
+        return self.ble_data
 
     async def set_connection_sound(self, ble_device: BLEDevice, on: bool) -> BLEData:
         """Write Bluetooth connection beep and update the local cache."""
-        async with self.lock:
-            async with self._operation(ble_device, "settings") as printer:
-                with self._active_trace.timed("settings"):
-                    ok = await printer.set_sound(SoundEnum.BluetoothConnectionSound, on)
-                    if not ok:
-                        raise RuntimeError("Printer rejected connection sound setting")
-                    self._apply_connection_sound(on)
-            return self.ble_data
+        async with self.lock, self._operation(ble_device, "settings") as printer:
+            with self._stage("settings"):
+                ok = await printer.set_sound(SoundEnum.BluetoothConnectionSound, on)
+                if not ok:
+                    raise RuntimeError("Printer rejected connection sound setting")
+                self._apply_connection_sound(on)
+        return self.ble_data
 
     async def calibrate_label_position(self, ble_device: BLEDevice) -> bool:
         """Calibrate paper gap/mark sensors (0x8E), after setting label type."""
-        async with self.lock:
-            async with self._operation(ble_device, "calibrate") as printer:
-                with self._active_trace.timed("calibrate"):
-                    label_type = self.ble_data.labeltype
-                    if label_type is None:
-                        label_type = default_label_type_code(self.get_model_meta())
-                    if not await printer.set_label_type(int(label_type)):
-                        return False
-                    return await printer.calibrate_label_position()
+        async with self.lock, self._operation(ble_device, "calibrate") as printer:
+            with self._stage("calibrate"):
+                label_type = self.ble_data.labeltype
+                if label_type is None:
+                    label_type = default_label_type_code(self.get_model_meta())
+                if not await printer.set_label_type(int(label_type)):
+                    return False
+                return await printer.calibrate_label_position()
 
     async def calibrate_height(self, ble_device: BLEDevice) -> bool:
         """Calibrate roll feed height (0x59)."""
-        async with self.lock:
-            async with self._operation(ble_device, "calibrate") as printer:
-                with self._active_trace.timed("calibrate"):
-                    return await printer.calibrate_height()
+        async with self.lock, self._operation(ble_device, "calibrate") as printer:
+            with self._stage("calibrate"):
+                return await printer.calibrate_height()
 
     async def cancel_print(self, ble_device: BLEDevice) -> bool:
         """Cancel print job (0xDA). Signal in-flight job if running, or send command directly."""
         if self._is_printing and self._printer is not None:
             self._printer.cancel_requested = True
             return True
-        async with self.lock:
-            async with self._operation(ble_device, "cancel") as printer:
-                with self._active_trace.timed("cancel"):
-                    return await printer.cancel_print()
+        async with self.lock, self._operation(ble_device, "cancel") as printer:
+            with self._stage("cancel"):
+                return await printer.cancel_print()
 
     async def printer_reset(self, ble_device: BLEDevice) -> bool:
         """Reset printer NVRAM settings (0x28)."""
-        async with self.lock:
-            async with self._operation(ble_device, "reset") as printer:
-                with self._active_trace.timed("reset"):
-                    return await printer.printer_reset()
+        async with self.lock, self._operation(ble_device, "reset") as printer:
+            with self._stage("reset"):
+                return await printer.printer_reset()
 
     async def print_test_page(self, ble_device: BLEDevice) -> bool:
         """Print test page (0x5A)."""
-        async with self.lock:
-            async with self._operation(ble_device, "test_page") as printer:
-                with self._active_trace.timed("test_page"):
-                    return await printer.print_test_page()
+        async with self.lock, self._operation(ble_device, "test_page") as printer:
+            with self._stage("test_page"):
+                return await printer.print_test_page()
 
     async def update_device(self, ble_device: BLEDevice) -> BLEData:
-        """Connects to the device through BLE and retrieves relevant data"""
+        """Connect to the device through BLE and read its state."""
         async with self.lock:
             if not self.ble_data.name:
                 self.ble_data.name = ble_device.name or "(no such device)"
@@ -751,7 +754,7 @@ class NiimbotDevice:
 
             try:
                 async with self._operation(ble_device, "update") as printer:
-                    with self._active_trace.timed("info"):
+                    with self._stage("info"):
                         await self._read_device_state(printer)
             except PrinterTimeout as err:
                 _LOGGER.debug(
@@ -765,14 +768,17 @@ class NiimbotDevice:
 
     async def _read_device_state(self, printer: PrinterClient) -> None:
         """Read identity, settings, heartbeat and RFID while a session is open."""
-        if not self.ble_data.serial_number:
-            self.ble_data.serial_number = str(
-                await printer.get_info(InfoEnum.DEVICESERIAL)
-            )
-        if not self.ble_data.hw_version:
-            self.ble_data.hw_version = str(await printer.get_info(InfoEnum.HARDVERSION))
-        if not self.ble_data.sw_version:
-            self.ble_data.sw_version = str(await printer.get_info(InfoEnum.SOFTVERSION))
+        if not self._identity_loaded:
+            # Asked once per load: a printer that does not answer costs a
+            # timeout each time, and its field stays empty.
+            data = self.ble_data
+            if (serial := await printer.get_info(InfoEnum.DEVICESERIAL)) is not None:
+                data.serial_number = str(serial)
+            if (hardware := await printer.get_info(InfoEnum.HARDVERSION)) is not None:
+                data.hw_version = str(hardware)
+            if (software := await printer.get_info(InfoEnum.SOFTVERSION)) is not None:
+                data.sw_version = str(software)
+            self._identity_loaded = True
         if not self.ble_data.devicetype:
             device_type = await printer.get_info(InfoEnum.DEVICETYPE)
             if device_type is not None:
@@ -808,17 +814,17 @@ class NiimbotDevice:
             variant=heartbeat.get("variant"),
         )
         # Prefer live heartbeat; fall back to cached PrinterInfo key 10.
-        if battery is None and self._info_battery_bucket is not None:
-            battery = round(float(self._info_battery_bucket) * 25.0)
+        if battery is None and self.info_battery_bucket is not None:
+            battery = round(float(self.info_battery_bucket) * 25.0)
         self.ble_data.sensors["battery"] = battery
-        if self._info_battery_bucket is not None:
-            self.ble_data.sensors["battery_bucket"] = self._info_battery_bucket
+        if self.info_battery_bucket is not None:
+            self.ble_data.sensors["battery_bucket"] = self.info_battery_bucket
 
         await self._maybe_read_rfid(printer, heartbeat)
         await self._maybe_read_ribbon_rfid(printer)
 
     def _check_rfid_firmware_support(self) -> bool:
-        """Check if RFID reading is supported on this firmware version, logging once per connection."""
+        """Return whether this firmware can read RFID, logging once when it cannot."""
         if not rfid_supported_on_firmware(
             self.ble_data.devicetype, self.ble_data.sw_version
         ):
@@ -834,7 +840,7 @@ class NiimbotDevice:
         return True
 
     async def _maybe_read_rfid(
-        self, printer: PrinterClient, heartbeat: dict, *, force: bool = False
+        self, printer: PrinterClient, heartbeat: dict[str, Any], *, force: bool = False
     ) -> None:
         """Read label RFID when the model supports it."""
         if not self.supports_label_rfid():
@@ -865,7 +871,7 @@ class NiimbotDevice:
 
         try:
             info = await printer.get_rfid()
-        except Exception as err:
+        except Exception as err:  # noqa: BLE001 - the tag is optional
             _LOGGER.debug(
                 "RFID read failed; retaining previous values (%s)", type(err).__name__
             )
@@ -889,7 +895,7 @@ class NiimbotDevice:
 
         try:
             info = await printer.get_rfid2()
-        except Exception as err:
+        except Exception as err:  # noqa: BLE001 - the tag is optional
             _LOGGER.debug(
                 "Ribbon RFID read failed; retaining previous (%s)", type(err).__name__
             )
@@ -909,19 +915,74 @@ class NiimbotDevice:
                 self.ble_data.model,
                 variant=heartbeat.get("variant"),
             )
-            if battery is None and self._info_battery_bucket is not None:
-                battery = round(float(self._info_battery_bucket) * 25.0)
+            if battery is None and self.info_battery_bucket is not None:
+                battery = round(float(self.info_battery_bucket) * 25.0)
             if battery is not None:
                 self.ble_data.sensors["battery"] = battery
             await self._maybe_read_rfid(printer, heartbeat, force=True)
             await self._maybe_read_ribbon_rfid(printer)
-        except Exception as err:
+        except Exception as err:  # noqa: BLE001 - the label is already printed
             _LOGGER.debug(
                 "Post-print status refresh failed (%s); retry status lookup",
                 type(err).__name__,
             )
             if self._active_trace is not None:
                 self._active_trace.note(refresh_error=error_text(err))
+
+    async def _prepare_print(
+        self, printer: PrinterClient, label_type: int | None
+    ) -> tuple[PrinterModel, int]:
+        """Return the model to print for and the validated label type."""
+        if not self.model:
+            device_type = await printer.get_info(InfoEnum.DEVICETYPE)
+            if device_type is not None:
+                meta = get_printer_meta_by_id(
+                    int(device_type),
+                    self._ble_name,
+                )
+                self.model = meta["model"].name if meta else str(device_type)
+                self.ble_data.model = self.model
+                self.ble_data.devicetype = device_type
+                _LOGGER.debug("Resolved model during print: %s", self.model)
+
+        meta = self.get_model_meta()
+        # Fallback validation for callers that bypass the service
+        # handler. The primary path is printservice, before BLE.
+        supported_types = get_supported_label_type_codes(meta)
+        if label_type is None:
+            label_type = default_label_type_code(meta)
+        elif label_type not in supported_types:
+            raise ValueError(
+                f"Label type {label_type} is not supported for printer "
+                f"model {self.model} "
+                f"(supported label types: {supported_types})"
+            )
+        if (
+            meta
+            and self.model
+            and meta.get("printheadPixelsEstimated")
+            and self.model not in self._warned_estimated_models
+        ):
+            self._warned_estimated_models.add(self.model)
+            _LOGGER.warning(
+                "Printer model %s (%s) uses an estimated "
+                "printheadPixels value (%d px). "
+                "Please report whether output alignment and "
+                "scaling are correct",
+                self.model,
+                self.ble_data.devicetype,
+                meta["printheadPixels"],
+            )
+
+        try:
+            printer_model = PrinterModel(self.model)
+        except ValueError, TypeError:
+            printer_model = PrinterModel.UNKNOWN
+            _LOGGER.warning(
+                "Unknown printer model %r, falling back to UNKNOWN",
+                self.model,
+            )
+        return printer_model, label_type
 
     async def print_image(
         self,
@@ -931,7 +992,7 @@ class NiimbotDevice:
         label_type: int | None = None,
         copies: int = 1,
         before_connect: Callable[[], None] | None = None,
-    ) -> dict:
+    ) -> dict[str, Any]:
         """Print one image.
 
         ``before_connect`` runs as soon as this job holds the device lock, before any
@@ -956,60 +1017,9 @@ class NiimbotDevice:
                     trace.note(copies=copies, density=density)
                     try:
                         with trace.timed("prepare"):
-                            if not self.model:
-                                device_type = await printer.get_info(
-                                    InfoEnum.DEVICETYPE
-                                )
-                                if device_type is not None:
-                                    meta = get_printer_meta_by_id(
-                                        int(device_type),
-                                        self._ble_name,
-                                    )
-                                    self.model = (
-                                        meta["model"].name if meta else str(device_type)
-                                    )
-                                    self.ble_data.model = self.model
-                                    self.ble_data.devicetype = device_type
-                                    _LOGGER.debug(
-                                        "Resolved model during print: %s", self.model
-                                    )
-
-                            meta = self.get_model_meta()
-                            # Fallback validation for callers that bypass the service
-                            # handler. The primary path is printservice, before BLE.
-                            supported_types = get_supported_label_type_codes(meta)
-                            if label_type is None:
-                                label_type = default_label_type_code(meta)
-                            elif label_type not in supported_types:
-                                raise ValueError(
-                                    f"Label type {label_type} is not supported for printer "
-                                    f"model {self.model} "
-                                    f"(supported label types: {supported_types})"
-                                )
-                            if (
-                                meta
-                                and meta.get("printheadPixelsEstimated")
-                                and self.model not in self._warned_estimated_models
-                            ):
-                                self._warned_estimated_models.add(self.model)
-                                _LOGGER.warning(
-                                    "Printer model %s (%s) uses an estimated "
-                                    "printheadPixels value (%d px). "
-                                    "Please report whether output alignment and "
-                                    "scaling are correct.",
-                                    self.model,
-                                    self.ble_data.devicetype,
-                                    meta["printheadPixels"],
-                                )
-
-                            try:
-                                printer_model = PrinterModel(self.model)
-                            except (ValueError, TypeError):
-                                printer_model = PrinterModel.UNKNOWN
-                                _LOGGER.warning(
-                                    "Unknown printer model %r, falling back to UNKNOWN",
-                                    self.model,
-                                )
+                            printer_model, label_type = await self._prepare_print(
+                                printer, label_type
+                            )
                         with trace.timed(stages.TRANSFER):
                             result = await printer.print_image(
                                 printer_model,

@@ -1,61 +1,58 @@
-"""Config flow for Niimbot BlE integration."""
+"""Config flow for Niimbot BLE integration."""
 
 import dataclasses
 import logging
-from typing import Any
-import voluptuous as vol
+from typing import Any, override
+
+from bleak.exc import BleakError
+import probatio
 
 from homeassistant.components.bluetooth import (
     BluetoothServiceInfo,
+    BluetoothServiceInfoBleak,
+    async_ble_device_from_address,
     async_discovered_service_info,
 )
-from homeassistant.core import callback
 from homeassistant.config_entries import (
     ConfigFlow,
-    OptionsFlow,
     ConfigFlowResult,
+    OptionsFlowWithReload,
 )
 from homeassistant.const import CONF_ADDRESS, CONF_SCAN_INTERVAL
-from homeassistant.helpers.selector import (
-    NumberSelector,
-    NumberSelectorConfig,
-    NumberSelectorMode,
-)
+from homeassistant.core import callback
+from homeassistant.helpers.selector import BooleanSelector
 
 from .const import (
     CONF_ALLOW_AI_PRINTING,
     CONF_KEEP_CONNECTION,
     CONF_USE_CLOUD_LABEL_INFO,
     DEFAULT_ALLOW_AI_PRINTING,
-    DEFAULT_SCAN_INTERVAL,
     DEFAULT_KEEP_CONNECTION,
     DEFAULT_USE_CLOUD_LABEL_INFO,
     DOMAIN,
     NIIMBOT_SERVICE_UUID,
 )
-
+from .niimprint import NiimbotDevice, PrinterTimeout
+from .types import NiimbotConfigEntry
 
 _LOGGER = logging.getLogger(__name__)
 
 
 OPTIONS_SCHEMA = {
-    vol.Required(CONF_SCAN_INTERVAL, default=DEFAULT_SCAN_INTERVAL): NumberSelector(
-        NumberSelectorConfig(
-            min=10,
-            max=9999,
-            step=1,
-            mode=NumberSelectorMode.BOX,
-            unit_of_measurement="seconds",
-        )
-    ),
-    vol.Required(CONF_KEEP_CONNECTION, default=DEFAULT_KEEP_CONNECTION): bool,
-    vol.Required(CONF_USE_CLOUD_LABEL_INFO, default=DEFAULT_USE_CLOUD_LABEL_INFO): bool,
+    probatio.Required(
+        CONF_KEEP_CONNECTION, default=DEFAULT_KEEP_CONNECTION
+    ): BooleanSelector(),
+    probatio.Required(
+        CONF_USE_CLOUD_LABEL_INFO, default=DEFAULT_USE_CLOUD_LABEL_INFO
+    ): BooleanSelector(),
 }
 
 
 # Only in the options flow: a new printer never lets an AI agent print.
 AI_OPTIONS_SCHEMA = {
-    vol.Required(CONF_ALLOW_AI_PRINTING, default=DEFAULT_ALLOW_AI_PRINTING): bool,
+    probatio.Required(
+        CONF_ALLOW_AI_PRINTING, default=DEFAULT_ALLOW_AI_PRINTING
+    ): BooleanSelector(),
 }
 
 
@@ -102,10 +99,6 @@ def _discovery_display_name(discovery_info: BluetoothServiceInfo) -> str:
     return name
 
 
-class NiimbotDeviceUpdateError(Exception):
-    """Custom error class for device updates."""
-
-
 class NiimbotConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle a config flow for Niimbot BLE."""
 
@@ -113,12 +106,12 @@ class NiimbotConfigFlow(ConfigFlow, domain=DOMAIN):
 
     def __init__(self) -> None:
         """Initialize the config flow."""
-        super().__init__()
         self._discovered_device: Discovery | None = None
         self._discovered_devices: dict[str, Discovery] = {}
 
+    @override
     async def async_step_bluetooth(
-        self, discovery_info: BluetoothServiceInfo
+        self, discovery_info: BluetoothServiceInfoBleak
     ) -> ConfigFlowResult:
         """Handle the bluetooth discovery step."""
         _LOGGER.debug("Discovered a Niimbot Bluetooth advertisement")
@@ -135,36 +128,39 @@ class NiimbotConfigFlow(ConfigFlow, domain=DOMAIN):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Confirm discovery and configure options."""
+        assert self._discovered_device is not None
+        discovery = self._discovered_device
+        errors: dict[str, str] = {}
         if user_input is not None:
-            return self.async_create_entry(
-                title=self.context["title_placeholders"]["name"], data=user_input
-            )
+            errors = await self._async_test_printer(discovery.discovery_info.address)
+            if not errors:
+                return self.async_create_entry(title=discovery.name, data=user_input)
 
         return self.async_show_form(
             step_id="bluetooth_confirm",
-            description_placeholders=self.context["title_placeholders"],
-            data_schema=vol.Schema(OPTIONS_SCHEMA),
+            description_placeholders={"name": discovery.name},
+            data_schema=self.add_suggested_values_to_schema(
+                probatio.Schema(OPTIONS_SCHEMA), user_input
+            ),
+            errors=errors,
         )
 
+    @override
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Handle the user step to pick discovered device."""
+        errors: dict[str, str] = {}
         if user_input is not None:
             address = user_input[CONF_ADDRESS]
             await self.async_set_unique_id(address, raise_on_progress=False)
             self._abort_if_unique_id_configured()
-            discovery = self._discovered_devices[address]
+            errors = await self._async_test_printer(address)
+            if not errors:
+                discovery = self._discovered_devices[address]
+                return self.async_create_entry(title=discovery.name, data=user_input)
 
-            self.context["title_placeholders"] = {
-                "name": discovery.name,
-            }
-
-            self._discovered_device = discovery
-
-            return self.async_create_entry(title=discovery.name, data=user_input)
-
-        current_addresses = self._async_current_ids()
+        current_addresses = self._async_current_ids(include_ignore=False)
         for discovery_info in async_discovered_service_info(self.hass):
             address = discovery_info.address
             if address in current_addresses or address in self._discovered_devices:
@@ -182,32 +178,62 @@ class NiimbotConfigFlow(ConfigFlow, domain=DOMAIN):
             return self.async_abort(reason="no_devices_found")
 
         titles = {
-            title: f"{discovery.name} ({discovery.discovery_info.address})"
-            for (title, discovery) in self._discovered_devices.items()
+            address: f"{discovery.name} ({address})"
+            for address, discovery in self._discovered_devices.items()
         }
         return self.async_show_form(
             step_id="user",
-            data_schema=vol.Schema(
-                {
-                    vol.Required(CONF_ADDRESS): vol.In(titles),
-                }
-                | OPTIONS_SCHEMA
+            data_schema=self.add_suggested_values_to_schema(
+                probatio.Schema(
+                    {probatio.Required(CONF_ADDRESS): probatio.In(titles)}
+                    | OPTIONS_SCHEMA
+                ),
+                user_input,
             ),
+            errors=errors,
         )
+
+    async def _async_test_printer(self, address: str) -> dict[str, str]:
+        """Connect to the printer once; return the form errors."""
+        ble_device = async_ble_device_from_address(self.hass, address)
+        if ble_device is None:
+            return {"base": "not_visible"}
+        try:
+            await NiimbotDevice(address).test_connection(ble_device)
+        except (BleakError, OSError, PrinterTimeout) as err:
+            _LOGGER.debug("The printer cannot be connected (%s)", type(err).__name__)
+            return {"base": "cannot_connect"}
+        except Exception:
+            _LOGGER.exception("Unexpected error while connecting to the printer")
+            return {"base": "unknown"}
+        return {}
 
     @staticmethod
     @callback
-    def async_get_options_flow(config_entry):
+    @override
+    def async_get_options_flow(
+        config_entry: NiimbotConfigEntry,
+    ) -> OptionsFlowWithReload:
+        """Return the options flow."""
         return OptionsFlowHandler()
 
 
-class OptionsFlowHandler(OptionsFlow):
+class OptionsFlowHandler(OptionsFlowWithReload):
+    """Change the options; the entry is reloaded when they changed."""
+
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Manage the options."""
         if user_input is not None:
-            return self.async_create_entry(title="", data=user_input)
+            # The polling interval is no longer offered, but one that an older
+            # version stored in the options must survive saving the form.
+            kept = {
+                key: value
+                for key, value in self.config_entry.options.items()
+                if key == CONF_SCAN_INTERVAL
+            }
+            return self.async_create_entry(data=kept | user_input)
 
         # options가 비어있으면 data에서 가져옴. The AI opt-in is read from the
         # options only: a stray key in entry.data must not pre-tick it.
@@ -221,6 +247,6 @@ class OptionsFlowHandler(OptionsFlow):
         return self.async_show_form(
             step_id="init",
             data_schema=self.add_suggested_values_to_schema(
-                vol.Schema(OPTIONS_SCHEMA | AI_OPTIONS_SCHEMA), suggested_values
+                probatio.Schema(OPTIONS_SCHEMA | AI_OPTIONS_SCHEMA), suggested_values
             ),
         )

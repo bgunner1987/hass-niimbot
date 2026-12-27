@@ -1,56 +1,52 @@
 {
     "config": {
-        "abort": {
-            "already_configured": "이미 설정된 기기입니다.",
-            "already_in_progress": "이미 설정이 진행 중입니다.",
-            "cannot_connect": "연결에 실패했습니다.",
-            "no_devices_found": "기기를 찾을 수 없습니다.",
-            "unknown": "알 수 없는 오류가 발생했습니다."
-        },
         "flow_title": "{name}",
         "step": {
-            "bluetooth_confirm": {
-                "description": "{name} 기기를 설정하시겠습니까?",
+            "user": {
+                "description": "설정할 기기를 선택하세요.",
                 "data": {
-                    "scan_interval": "스캔 간격",
+                    "address": "기기",
                     "keep_connection": "BLE 연결 유지",
                     "use_cloud_label_info": "온라인 라벨 정보 가져오기"
                 },
                 "data_description": {
-                    "scan_interval": "프린터 상태(배터리, 프린트 헤드 온도, RFID/라벨 정보 등)를 주기적으로 조회하는 간격(초)입니다. 간격이 짧을수록 상태가 빠르게 갱신되지만 배터리 소모가 늘어납니다.",
+                    "address": "추가할 프린터입니다. 전원이 켜져 있고 블루투스 범위 안에 있는 프린터만 표시됩니다.",
                     "keep_connection": "작업 완료 후 연결을 끊지 않고 블루투스(BLE) 연결을 계속 유지합니다. 인쇄 시 재연결 지연을 없앨 수 있으나, 배터리 소모가 늘어나며 다른 기기(스마트폰 등)에서 프린터에 연결할 수 없게 됩니다.",
                     "use_cloud_label_info": "장착된 라벨의 제품 코드(바코드)를 NIIMBOT 서버로 보내 이름과 크기를 조회합니다. 기본값은 꺼짐이며, 제품 코드 외에 일련번호·태그 ID 등 다른 정보는 전송되지 않습니다."
                 }
             },
-            "user": {
+            "bluetooth_confirm": {
+                "description": "{name} 기기를 설정하시겠습니까?",
                 "data": {
-                    "address": "기기",
-                    "scan_interval": "스캔 간격",
                     "keep_connection": "BLE 연결 유지",
                     "use_cloud_label_info": "온라인 라벨 정보 가져오기"
                 },
-                "description": "설정할 기기를 선택하세요.",
                 "data_description": {
-                    "scan_interval": "프린터 상태(배터리, 프린트 헤드 온도, RFID/라벨 정보 등)를 주기적으로 조회하는 간격(초)입니다. 간격이 짧을수록 상태가 빠르게 갱신되지만 배터리 소모가 늘어납니다.",
                     "keep_connection": "작업 완료 후 연결을 끊지 않고 블루투스(BLE) 연결을 계속 유지합니다. 인쇄 시 재연결 지연을 없앨 수 있으나, 배터리 소모가 늘어나며 다른 기기(스마트폰 등)에서 프린터에 연결할 수 없게 됩니다.",
                     "use_cloud_label_info": "장착된 라벨의 제품 코드(바코드)를 NIIMBOT 서버로 보내 이름과 크기를 조회합니다. 기본값은 꺼짐이며, 제품 코드 외에 일련번호·태그 ID 등 다른 정보는 전송되지 않습니다."
                 }
             }
+        },
+        "error": {
+            "cannot_connect": "프린터를 찾았지만 연결하지 못했습니다. 휴대폰의 NIIMBOT 앱을 종료한 뒤 다시 시도하세요.",
+            "not_visible": "현재 블루투스로 프린터가 보이지 않습니다. 프린터를 켜고 다시 시도하세요.",
+            "unknown": "예기치 않은 오류가 발생했습니다. 자세한 내용은 로그를 확인하세요."
+        },
+        "abort": {
+            "already_configured": "이미 설정된 프린터입니다.",
+            "no_devices_found": "Niimbot 프린터를 찾을 수 없습니다. 프린터를 켜고 블루투스 범위 안에 두세요."
         }
     },
     "options": {
-        "flow_title": "{name}",
         "step": {
             "init": {
+                "description": "기기 옵션을 변경합니다.",
                 "data": {
-                    "scan_interval": "스캔 간격",
                     "keep_connection": "BLE 연결 유지",
                     "use_cloud_label_info": "온라인 라벨 정보 가져오기",
                     "allow_ai_printing": "AI 인쇄 허용"
                 },
-                "description": "기기 옵션을 변경합니다.",
                 "data_description": {
-                    "scan_interval": "프린터 상태(배터리, 프린트 헤드 온도, RFID/라벨 정보 등)를 주기적으로 조회하는 간격(초)입니다. 간격이 짧을수록 상태가 빠르게 갱신되지만 배터리 소모가 늘어납니다.",
                     "keep_connection": "작업 완료 후 연결을 끊지 않고 블루투스(BLE) 연결을 계속 유지합니다. 인쇄 시 재연결 지연을 없앨 수 있으나, 배터리 소모가 늘어나며 다른 기기(스마트폰 등)에서 프린터에 연결할 수 없게 됩니다.",
                     "use_cloud_label_info": "장착된 라벨의 제품 코드(바코드)를 NIIMBOT 서버로 보내 이름과 크기를 조회합니다. 기본값은 꺼짐이며, 제품 코드 외에 일련번호·태그 ID 등 다른 정보는 전송되지 않습니다.",
                     "allow_ai_printing": "AI 에이전트(Assist, MCP 서버)가 이 프린터로 실제 라벨을 인쇄하도록 허용합니다. 기본값은 꺼짐이며, 꺼져 있어도 에이전트는 프린터 목록 조회와 미리보기는 할 수 있습니다. 인쇄는 라벨을 소모하며 되돌릴 수 없습니다."
@@ -104,6 +100,12 @@
     },
     "entity": {
         "binary_sensor": {
+            "connection": {
+                "state": {
+                    "off": "연결 안 됨",
+                    "on": "연결됨"
+                }
+            },
             "cover": {
                 "name": "커버",
                 "state": {
@@ -270,6 +272,122 @@
             "print_test_page": {
                 "name": "테스트 페이지 인쇄"
             }
+        }
+    },
+    "exceptions": {
+        "action_failed": {
+            "message": "프린터가 동작을 수행하지 못했습니다: {error}"
+        },
+        "action_not_supported": {
+            "message": "이 프린터는 해당 동작을 지원하지 않습니다."
+        },
+        "action_rejected": {
+            "message": "프린터가 동작을 거부했습니다."
+        },
+        "admin_only": {
+            "message": "Niimbot 도구는 관리자만 사용할 수 있습니다."
+        },
+        "ai_printing_disabled": {
+            "message": "{printer}에서 AI 인쇄가 허용되지 않았습니다. 사용자가 프린터 옵션(설정 > 기기 및 서비스 > Niimbot > 구성)에서 \"AI 인쇄 허용\"을 켜야 합니다. 그 전까지 print_label은 미리보기(preview=true)만 할 수 있습니다."
+        },
+        "density_not_supported": {
+            "message": "지원되지 않는 농도입니다: {error}"
+        },
+        "element_not_allowed": {
+            "message": "알 수 없거나 허용되지 않는 요소 타입입니다: {element}. 허용되는 타입: {allowed}"
+        },
+        "entry_not_loaded": {
+            "message": "{printer}이(가) 로드되지 않아 아무것도 인쇄하지 않았습니다."
+        },
+        "entry_reloaded": {
+            "message": "{printer}이(가) 다시 로드되어 아무것도 인쇄하지 않았습니다."
+        },
+        "image_not_an_image": {
+            "message": "image: data: URL은 이미지여야 합니다(data:image/...;base64,...)"
+        },
+        "image_rejected": {
+            "message": "이미지가 거부되었습니다: {error}"
+        },
+        "image_too_wide": {
+            "message": "이미지 너비 {width}px가 이 프린터의 {max_width}px 프린트 헤드를 초과합니다. 너비를 줄이거나 이미지를 회전하세요"
+        },
+        "invalid_arguments": {
+            "message": "잘못된 인수입니다: {error}"
+        },
+        "label_type_not_supported": {
+            "message": "이 프린터는 라벨 타입 {label_type}을(를) 지원하지 않습니다(지원되는 라벨 타입: {supported})"
+        },
+        "missing_address": {
+            "message": "이 항목에 프린터 주소가 없습니다. 항목을 삭제한 뒤 프린터를 다시 추가하세요."
+        },
+        "no_matching_printer": {
+            "message": "서비스 대상과 일치하는 로드된 Niimbot 프린터가 없습니다. Niimbot 기기, 해당 구성요소 또는 그 영역/레이블을 대상으로 지정하세요."
+        },
+        "no_printer_loaded": {
+            "message": "설정된 Niimbot 프린터가 없습니다."
+        },
+        "not_a_number": {
+            "message": "{field}은(는) 정수여야 합니다. 입력값: {value}"
+        },
+        "payload_empty": {
+            "message": "payload가 비어 있습니다. 요소를 하나 이상 추가하세요."
+        },
+        "payload_invalid": {
+            "message": "잘못된 페이로드입니다: {errors} (get_payload_guide 참고)"
+        },
+        "payload_or_image": {
+            "message": "`payload`와 `image` 중 정확히 하나만 지정하세요."
+        },
+        "payload_rejected": {
+            "message": "페이로드가 거부되었습니다: {error}"
+        },
+        "previewed_recently": {
+            "message": "프린터 {printer}의 미리보기를 방금 만들었습니다. {seconds}초 후 다시 시도하세요."
+        },
+        "print_failed": {
+            "message": "인쇄하지 못했습니다: {error}"
+        },
+        "printed_recently": {
+            "message": "프린터 {printer}(으)로 방금 인쇄했습니다. {seconds}초 후 다시 시도하세요."
+        },
+        "printer_ambiguous": {
+            "message": "{printer}에 해당하는 프린터가 여러 대입니다. 주소를 사용하세요: {candidates}"
+        },
+        "printer_not_found": {
+            "message": "{printer}에 해당하는 프린터가 없습니다. 사용 가능한 프린터: {candidates}"
+        },
+        "printer_not_visible": {
+            "message": "프린터에 연결할 수 없습니다: {error}"
+        },
+        "refresh_failed": {
+            "message": "프린터 정보를 새로고침하지 못했습니다: {error}"
+        },
+        "render_failed": {
+            "message": "이미지를 만들지 못했습니다: {error}"
+        },
+        "set_auto_shutdown_failed": {
+            "message": "자동 종료 시간을 설정하지 못했습니다: {error}"
+        },
+        "set_connection_sound_failed": {
+            "message": "연결음을 설정하지 못했습니다: {error}"
+        },
+        "several_printers": {
+            "message": "Niimbot 프린터가 두 대 이상 설정되어 있습니다. 기기 또는 해당 구성요소를 대상으로 지정하세요."
+        },
+        "several_printers_failed": {
+            "message": "일부 프린터에서 실패했습니다: {errors}"
+        },
+        "update_failed": {
+            "message": "프린터가 예상치 못한 응답을 보냈습니다({error})"
+        },
+        "update_not_visible": {
+            "message": "블루투스로 프린터가 보이지 않습니다. 꺼져 있거나 절전 상태이거나 범위를 벗어났습니다."
+        },
+        "update_printer_error": {
+            "message": "프린터가 오류를 보고했습니다: {error}"
+        },
+        "update_unreachable": {
+            "message": "프린터에 연결할 수 없습니다({error})"
         }
     }
 }

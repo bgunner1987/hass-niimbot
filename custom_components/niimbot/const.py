@@ -1,6 +1,7 @@
 """Constants for Niimbot BLE."""
 
 import base64
+
 from homeassistant.components.image import Image
 
 from .niimprint import BLEData

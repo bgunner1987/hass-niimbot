@@ -3,59 +3,56 @@
 Support for viewing last label printed or previewed.
 """
 
-from __future__ import annotations
-
-from propcache.api import cached_property
 import logging
+from typing import override
 
 from homeassistant.components.image import ImageEntity, ImageEntityDescription
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.util import dt as dt_util
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
-from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
-from .const import ImageAndBLEData
+from homeassistant.util import dt as dt_util
+
+from .coordinator import NiimbotImageCoordinator
 from .entity import device_info
 from .types import NiimbotConfigEntry
 
 _LOGGER = logging.getLogger(__name__)
 
+# The image is pushed by the print action; nothing is fetched here.
+PARALLEL_UPDATES = 0
+
+LAST_LABEL_DESCRIPTION = ImageEntityDescription(
+    key="last_label_made",
+    translation_key="last_label_made",
+)
+
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    config_entry: NiimbotConfigEntry,
-    async_add_entities: AddEntitiesCallback,
+    entry: NiimbotConfigEntry,
+    async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     """Set up image platform for Niimbot."""
-    assert config_entry.unique_id
-    image_coordinator = config_entry.runtime_data.image_coordinator
-    desc = ImageEntityDescription(
-        key="last_label_made",
-        translation_key="last_label_made",
-    )
+    data = entry.runtime_data
     async_add_entities(
         [
             NiimbotImageEntity(
-                hass,
-                image_coordinator,
-                desc,
-                config_entry.unique_id,
+                hass, data.image_coordinator, LAST_LABEL_DESCRIPTION, data.address
             )
         ]
     )
 
 
-class NiimbotImageEntity(
-    CoordinatorEntity[DataUpdateCoordinator[ImageAndBLEData]], ImageEntity
-):
-    """Base representation of a Niimbot image."""
+class NiimbotImageEntity(CoordinatorEntity[NiimbotImageCoordinator], ImageEntity):
+    """The last label printed or previewed."""
 
+    _attr_content_type = "image/png"
     _attr_has_entity_name = True
 
     def __init__(
         self,
         hass: HomeAssistant,
-        coordinator: DataUpdateCoordinator[ImageAndBLEData],
+        coordinator: NiimbotImageCoordinator,
         entity_description: ImageEntityDescription,
         unique_id: str,
     ) -> None:
@@ -64,28 +61,15 @@ class NiimbotImageEntity(
         ImageEntity.__init__(self, hass)
         self.entity_description = entity_description
         self._attr_unique_id = f"{unique_id}_{entity_description.key}"
-        ble_data = coordinator.data[1]
+        # What the base class serves instead of calling `image`.
+        self._cached_image, ble_data = coordinator.data
         self._attr_device_info = device_info(ble_data)
-        self._cached_image = coordinator.data[0]
-
-    @cached_property
-    def available(self) -> bool:
-        """Entity always either data or empty."""
-        return True
-
-    @property
-    def data(self) -> ImageAndBLEData:
-        """Return coordinator data for this entity."""
-        return self.coordinator.data
-
-    def image(self) -> bytes | None:
-        """Return bytes of image."""
-        return self._cached_image.content
 
     @callback
+    @override
     def _handle_coordinator_update(self) -> None:
         """Handle updated data from the coordinator."""
         _LOGGER.debug("Updated image data")
-        self._cached_image = self.data[0]
+        self._cached_image = self.coordinator.data[0]
         self._attr_image_last_updated = dt_util.now()
         super()._handle_coordinator_update()

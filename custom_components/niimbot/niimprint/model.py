@@ -1,8 +1,12 @@
+"""Niimbot printer models: what each one can do."""
+
 from enum import Enum
 from typing import NotRequired, TypedDict
 
 
 class PrintGeneration(Enum):
+    """The print sequences."""
+
     OLD_D11 = "OLD_D11"
     D110 = "D110"
     V4 = "V4"
@@ -10,11 +14,15 @@ class PrintGeneration(Enum):
 
 
 class PrintDirection(Enum):
+    """The edge of the label that leaves the printer first."""
+
     TOP = "top"
     LEFT = "left"
 
 
 class LabelType(Enum):
+    """Paper types a printer can be set to."""
+
     WITH_GAPS = "WithGaps"
     BLACK = "Black"
     CONTINUOUS = "Continuous"
@@ -26,6 +34,8 @@ class LabelType(Enum):
 
 
 class RfidClass(Enum):
+    """The tags a printer can read."""
+
     NONE = "none"
     LABEL = "label"
     RIBBON = "ribbon"
@@ -33,6 +43,8 @@ class RfidClass(Enum):
 
 
 class PrinterModel(Enum):
+    """Every known printer model."""
+
     UNKNOWN = "UNKNOWN"
     B3S_P = "B3S_P"
     T2S = "T2S"
@@ -117,6 +129,8 @@ class PrinterModel(Enum):
 
 
 class PrinterModelMeta(TypedDict):
+    """What is known about one model; from niimbluelib unless noted."""
+
     model: PrinterModel
     id: list[int]
     dpi: int
@@ -1086,7 +1100,7 @@ def supports_height_calibration(meta: PrinterModelMeta | None) -> bool:
     other gap-label printers advertise that flag but NAK 0x59. Gate height/roll-feed
     calibration on Continuous paper support as well.
     """
-    if not supports_calibration(meta):
+    if meta is None or not supports_calibration(meta):
         return False
     paper_types = meta.get("paperTypes") or []
     return LabelType.CONTINUOUS in paper_types
@@ -1105,7 +1119,7 @@ _B1_FAMILY = frozenset(
 
 def supports_label_position_calibration(meta: PrinterModelMeta | None) -> bool:
     """Return True if Paper Calibration (0x8E) should be exposed as a button."""
-    if not supports_calibration(meta):
+    if meta is None or not supports_calibration(meta):
         return False
     return meta.get("model") not in _B1_FAMILY
 
@@ -1141,6 +1155,7 @@ _LABEL_TYPE_CODES = {
 
 
 def consumable_type_name(type_code: int | None) -> str | None:
+    """Return the name of a label type code."""
     if type_code is None:
         return None
     return _LABEL_TYPE_NAMES.get(type_code, f"Unknown({type_code})")
@@ -1188,6 +1203,7 @@ _MATERIAL_NAMES: dict[int, str] = {
 
 
 def material_name(type_code: int | None) -> str | None:
+    """Return the name of a consumable type code from an RFID tag."""
     if type_code is None:
         return None
     return _MATERIAL_NAMES.get(type_code, f"Unknown({type_code})")
@@ -1211,6 +1227,7 @@ def auto_shutdown_option(index: int | None) -> str | None:
 
 
 def auto_shutdown_index(option: str) -> int | None:
+    """Return the index the printer uses for an auto-shutdown option."""
     for index, key in AUTO_SHUTDOWN_OPTIONS.items():
         if key == option:
             return index
@@ -1219,10 +1236,12 @@ def auto_shutdown_index(option: str) -> int | None:
 
 # Back-compat alias used by older call sites.
 def auto_shutdown_label(index: int | None) -> str | None:
+    """Return the option for an auto-shutdown index."""
     return auto_shutdown_option(index)
 
 
 def label_type_code(label_type: LabelType) -> int:
+    """Return the code the printer uses for a label type."""
     return _LABEL_TYPE_CODES[label_type]
 
 
@@ -1285,10 +1304,12 @@ def resolve_density(meta: PrinterModelMeta | None, requested: int | None) -> int
 
 
 def supports_label_rfid(rfid: RfidClass | None) -> bool:
+    """Return whether this class reads the tag of the label roll."""
     return rfid in (RfidClass.LABEL, RfidClass.LABEL_RIBBON)
 
 
 def supports_ribbon_rfid(rfid: RfidClass | None) -> bool:
+    """Return whether this class reads the tag of the ribbon."""
     return rfid in (RfidClass.RIBBON, RfidClass.LABEL_RIBBON)
 
 
@@ -1340,8 +1361,9 @@ def get_printer_meta_by_id(
 
 
 def get_printer_meta_by_model(model: PrinterModel) -> PrinterModelMeta | None:
+    """Return the enriched metadata of a model."""
     for m in modelsLibrary:
-        if m["model"] == model:
+        if m["model"] is model:
             return _enrich_meta(m)
     return None
 
@@ -1409,7 +1431,7 @@ def rfid_supported_on_firmware(
         return True
     try:
         mid = int(model_id)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return True
 
     unsupported = _RFID_UNSUPPORTED_FIRMWARE.get(mid)

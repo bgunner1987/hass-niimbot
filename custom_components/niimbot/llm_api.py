@@ -1,5 +1,7 @@
-"""LLM API: lets an AI agent (Assist, or Home Assistant's MCP Server) see the Niimbot
-label printers, preview a label and, when the printer's owner allowed it, print one.
+"""LLM API: an AI agent sees the Niimbot printers, previews labels and may print.
+
+The agent is Assist, or a client of Home Assistant's MCP Server. It only prints on a
+printer whose owner allowed it.
 
 Printing consumes labels and cannot be undone, so the tools are stricter than the
 `niimbot.print` action: a preview is the default, real printing needs the per-printer
@@ -9,17 +11,20 @@ untrusted_render): what an agent writes may have been steered by text it read el
 so it gets no local files and only public https images.
 """
 
-from __future__ import annotations
-
 import asyncio
 import base64
-from collections.abc import Awaitable, Callable
-from functools import wraps
 from io import BytesIO
 import logging
-import time
 from pathlib import Path
-from typing import Any, Concatenate
+import time
+from typing import Any, override
+
+from imagespec.registry import get_spec, known_types
+from imagespec.spec import COMMON_FIELDS, UNSET
+from imagespec.untrusted import validate_dlimg_url, validate_untrusted_payload
+from imagespec.validate import validate
+from PIL import Image
+import probatio
 
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
@@ -32,16 +37,10 @@ from homeassistant.helpers import (
 )
 from homeassistant.helpers.device_registry import CONNECTION_BLUETOOTH
 from homeassistant.util.hass_dict import HassKey
-from homeassistant.util.json import JsonObjectType
-from imagespec.registry import get_spec, known_types
-from imagespec.spec import COMMON_FIELDS, UNSET
-from imagespec.untrusted import validate_dlimg_url, validate_untrusted_payload
-from imagespec.validate import validate
-from PIL import Image
-import voluptuous as vol
 
 from .ble import require_ble_device
 from .const import CONF_ALLOW_AI_PRINTING, DEFAULT_ALLOW_AI_PRINTING, DOMAIN
+from .data import NiimbotRuntimeData
 from .render import DEFAULT_RENDER_WIDTH
 from .services import (
     _max_print_width,
@@ -64,47 +63,15 @@ from .untrusted_render import (
 
 _LOGGER = logging.getLogger(__name__)
 
-# Home Assistant 2026.10 describes tools to MCP clients, and a tool that declares
-# nothing counts as writing. The MCP Server's read-only mode keeps only read-only tools.
-# Older releases have no ToolAnnotations, so the attribute is left off there.
-_READ_ONLY_ANNOTATIONS = (
-    llm.ToolAnnotations(
-        read_only=True, destructive=False, idempotent=True, open_world=False
-    )
-    if hasattr(llm, "ToolAnnotations")
-    else None
+# The MCP Server passes these to its clients, and its read-only mode keeps only the
+# read-only tools.
+_READ_ONLY_ANNOTATIONS = llm.ToolAnnotations(
+    read_only=True, destructive=False, idempotent=True, open_world=False
 )
-_DESTRUCTIVE_ANNOTATIONS = (
-    llm.ToolAnnotations(
-        read_only=False, destructive=True, idempotent=False, open_world=False
-    )
-    if hasattr(llm, "ToolAnnotations")
-    else None
+# open_world: a payload may name a public https image, which is fetched.
+_PRINT_ANNOTATIONS = llm.ToolAnnotations(
+    read_only=False, destructive=True, idempotent=False, open_world=True
 )
-
-# A tool should return an `llm.ToolResult` (a bare JSON object is deprecated), but that
-# class does not exist in the older releases this integration supports, so wrap only
-# when it is there and return the plain dict otherwise. Failures stay
-# HomeAssistantError exceptions, which every version understands.
-_ToolResult: Any = getattr(llm, "ToolResult", None)
-
-
-def _tool_result(data: JsonObjectType) -> Any:
-    """The tool's answer in the form this Home Assistant expects."""
-    return data if _ToolResult is None else _ToolResult(data=data)
-
-
-def _returns_tool_result[T: llm.Tool, **P](
-    call: Callable[Concatenate[T, P], Awaitable[JsonObjectType]],
-) -> Callable[Concatenate[T, P], Awaitable[Any]]:
-    """Wrap a tool's async_call, which builds a plain dict, into a ToolResult."""
-
-    @wraps(call)
-    async def wrapper(self: T, *args: P.args, **kwargs: P.kwargs) -> Any:
-        return _tool_result(await call(self, *args, **kwargs))
-
-    return wrapper
-
 
 API_ID = DOMAIN
 API_NAME = "Niimbot"
@@ -147,9 +114,11 @@ def async_setup_llm_api(hass: HomeAssistant) -> None:
 class NiimbotLLMAPI(llm.API):
     """The Niimbot tools, offered to LLM agents."""
 
+    @override
     async def async_get_api_instance(
         self, llm_context: llm.LLMContext
     ) -> llm.APIInstance:
+        """Return the tools, described for the caller."""
         # MCP clients mostly see tool descriptions only (not the prompt), so the
         # printers go in print_label's description (and not in the prompt, which an Assist
         # agent would then get twice). The shared /api/mcp endpoint is open to every user:
@@ -157,17 +126,13 @@ class NiimbotLLMAPI(llm.API):
         summary = ""
         if await _is_admin(self.hass, llm_context):
             summary = _printer_summary(self.hass)
-        extra: dict[str, Any] = {}
-        if hasattr(llm, "selector_serializer"):
-            # The serializer Home Assistant's own Assist API uses: it returns the
-            # "unsupported" marker of whichever schema converter the MCP Server has.
-            extra["custom_serializer"] = llm.selector_serializer
         return llm.APIInstance(
             api=self,
             api_prompt=API_PROMPT,
             llm_context=llm_context,
             tools=[ListPrintersTool(), PayloadGuideTool(), PrintLabelTool(summary)],
-            **extra,
+            # The serializer Home Assistant's own Assist API uses.
+            custom_serializer=llm.selector_serializer,
         )
 
 
@@ -189,7 +154,8 @@ async def _require_admin(hass: HomeAssistant, llm_context: llm.LLMContext) -> No
     """
     if not await _is_admin(hass, llm_context):
         raise HomeAssistantError(
-            "The Niimbot tools are available to administrators only."
+            translation_domain=DOMAIN,
+            translation_key="admin_only",
         )
 
 
@@ -197,22 +163,20 @@ async def _require_admin(hass: HomeAssistant, llm_context: llm.LLMContext) -> No
 
 
 def _loaded_entries(hass: HomeAssistant) -> list[NiimbotConfigEntry]:
-    return list(hass.config_entries.async_loaded_entries(DOMAIN))
+    entries: list[NiimbotConfigEntry] = hass.config_entries.async_loaded_entries(DOMAIN)
+    return entries
 
 
 def _device_of(hass: HomeAssistant, entry: NiimbotConfigEntry) -> dr.DeviceEntry | None:
-    registry = dr.async_get(hass)
-    connection = (CONNECTION_BLUETOOTH, entry.runtime_data.address)
-    # Home Assistant 2026.x deprecates the lookup without a config entry (connections
-    # are no longer unique across entries); older releases only have that one.
-    if hasattr(registry, "async_get_device_by_connection"):
-        return registry.async_get_device_by_connection(connection, entry.entry_id)
-    return registry.async_get_device(connections={connection})
+    return dr.async_get(hass).async_get_device_by_connection(
+        (CONNECTION_BLUETOOTH, entry.runtime_data.address), entry.entry_id
+    )
 
 
 def _device_name(hass: HomeAssistant, entry: NiimbotConfigEntry) -> str:
     device = _device_of(hass, entry)
-    return (device and (device.name_by_user or device.name)) or entry.title
+    name = (device.name_by_user or device.name) if device else None
+    return name or entry.title
 
 
 def _area_name(hass: HomeAssistant, device: dr.DeviceEntry | None) -> str | None:
@@ -239,10 +203,10 @@ def printer_info(hass: HomeAssistant, entry: NiimbotConfigEntry) -> dict[str, An
     """What an agent needs to know about one printer."""
     data = entry.runtime_data
     device = data.device
-    ble = data.coordinator.data or device.ble_data
+    ble = data.coordinator.data
     sensors = ble.sensors
     meta = device.get_model_meta()
-    cloud = device._cloud_label_attrs or {}
+    cloud = device.cloud_label_attrs
     registry_device = _device_of(hass, entry)
     dpi = meta.get("dpi") if meta else None
 
@@ -361,12 +325,18 @@ def resolve_printer(hass: HomeAssistant, printer: str) -> NiimbotConfigEntry:
 
     if found:
         raise HomeAssistantError(
-            f"{wanted!r} matches several printers; use an address: "
-            + "; ".join(describe(entry) for entry in found)
+            translation_domain=DOMAIN,
+            translation_key="printer_ambiguous",
+            translation_placeholders={
+                "printer": wanted,
+                "candidates": "; ".join(describe(entry) for entry in found),
+            },
         )
     available = "; ".join(describe(entry) for entry in entries) or "none loaded"
     raise HomeAssistantError(
-        f"No printer matches {wanted!r}. Available printers: {available}"
+        translation_domain=DOMAIN,
+        translation_key="printer_not_found",
+        translation_placeholders={"printer": wanted, "candidates": available},
     )
 
 
@@ -377,9 +347,9 @@ class ListPrintersTool(llm.Tool):
     """List the printers with their label and supplies."""
 
     name = "list_printers"
+    title = "List label printers"
     integration = DOMAIN
-    if _READ_ONLY_ANNOTATIONS is not None:
-        annotations = _READ_ONLY_ANNOTATIONS
+    annotations = _READ_ONLY_ANNOTATIONS
     description = (
         "List the Niimbot label printers: name, device_id, address, model, area, availability, "
         "dpi and printhead width in px (a label cannot be wider than that), the loaded label "
@@ -387,26 +357,29 @@ class ListPrintersTool(llm.Tool):
         "labels and ribbon remaining, battery, last error and whether AI printing is allowed "
         "(otherwise print_label can only preview)."
     )
-    parameters = vol.Schema(
+    parameters = probatio.Schema(
         {
-            vol.Optional(
+            probatio.Optional(
                 "query",
                 description="Only printers whose name, area or address contains this",
             ): cv.string
         }
     )
 
-    @_returns_tool_result
+    @override
     async def async_call(
         self,
         hass: HomeAssistant,
         tool_input: llm.ToolInput,
         llm_context: llm.LLMContext,
-    ) -> JsonObjectType:
+    ) -> llm.ToolResult:
+        """Return every printer, or those that match the query."""
         await _require_admin(hass, llm_context)
         args = _validated(self.parameters, tool_input.tool_args)
         query = args.get("query", "").strip().lower()
-        printers = [printer_info(hass, entry) for entry in _loaded_entries(hass)]
+        printers: list[Any] = [
+            printer_info(hass, entry) for entry in _loaded_entries(hass)
+        ]
         if query:
             printers = [
                 info
@@ -417,15 +390,20 @@ class ListPrintersTool(llm.Tool):
                 ).lower()
             ]
         printers.sort(key=lambda info: str(info["name"]).lower())
-        return {"printers": printers}
+        return llm.ToolResult(data={"printers": printers})
 
 
-def _validated(schema: vol.Schema, value: Any) -> dict[str, Any]:
+def _validated(schema: probatio.Schema, value: Any) -> dict[str, Any]:
     """The tool's arguments, or a HomeAssistantError that says what is wrong."""
     try:
-        return schema(value)
-    except vol.Invalid as err:
-        raise HomeAssistantError(f"Invalid arguments: {err}") from err
+        args: dict[str, Any] = schema(value)
+    except probatio.Invalid as err:
+        raise HomeAssistantError(
+            translation_domain=DOMAIN,
+            translation_key="invalid_arguments",
+            translation_placeholders={"error": str(err)},
+        ) from err
+    return args
 
 
 # Element types worth a line in the guide, with the keys most used (checked
@@ -517,7 +495,7 @@ _GUIDE_RULES = (
 
 
 def _field_label(field: Any) -> str:
-    label = field.name + ("*" if field.required else "")
+    label: str = field.name + ("*" if field.required else "")
     if field.enum:
         label += "=" + "|".join(str(value) for value in field.enum)
     elif field.default is not UNSET and field.default is not None:
@@ -548,8 +526,12 @@ def _element_reference(name: str) -> dict[str, Any]:
     spec = get_spec(name)
     if spec is None or name not in POLICY.allowed_types:
         raise HomeAssistantError(
-            f"Unknown or disallowed element type {name!r}. Allowed: "
-            + ", ".join(_allowed_types())
+            translation_domain=DOMAIN,
+            translation_key="element_not_allowed",
+            translation_placeholders={
+                "element": name,
+                "allowed": ", ".join(_allowed_types()),
+            },
         )
     fields = []
     for field in (
@@ -593,33 +575,34 @@ class PayloadGuideTool(llm.Tool):
     """How to write a payload."""
 
     name = "get_payload_guide"
+    title = "Get the label payload guide"
     integration = DOMAIN
-    if _READ_ONLY_ANNOTATIONS is not None:
-        annotations = _READ_ONLY_ANNOTATIONS
+    annotations = _READ_ONLY_ANNOTATIONS
     description = (
         "Rules and the main elements of a print_label payload (1-bit black and white, pixels "
         "at the printer's dpi). Pass `element` for the full options of one type."
     )
-    parameters = vol.Schema(
+    parameters = probatio.Schema(
         {
-            vol.Optional(
+            probatio.Optional(
                 "element", description="Element type, for example text"
             ): cv.string
         }
     )
 
-    @_returns_tool_result
+    @override
     async def async_call(
         self,
         hass: HomeAssistant,
         tool_input: llm.ToolInput,
         llm_context: llm.LLMContext,
-    ) -> JsonObjectType:
+    ) -> llm.ToolResult:
+        """Return the guide, or the reference of one element type."""
         await _require_admin(hass, llm_context)
         args = _validated(self.parameters, tool_input.tool_args)
         if element := args.get("element", "").strip():
-            return _element_reference(element)
-        return {
+            return llm.ToolResult(data=_element_reference(element))
+        guide: dict[str, Any] = {
             "rules": list(_GUIDE_RULES),
             "units": "px at the printer's dpi (203 dpi = 8 px/mm); see list_printers",
             "colors": ["black", "white"],
@@ -654,11 +637,13 @@ class PayloadGuideTool(llm.Tool):
                 },
             ],
         }
+        return llm.ToolResult(data=guide)
 
 
 def _payload_issues(payload: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
     """(errors, warnings) from imagespec's own validation of the payload."""
-    errors, warnings = [], []
+    errors: list[str] = []
+    warnings: list[str] = []
     for issue in validate(payload):
         # A key no element reads is ignored by the renderer: tell, do not refuse.
         (warnings if "unknown key" in issue.message else errors).append(str(issue))
@@ -670,12 +655,17 @@ def _check_image(image: str) -> None:
     lowered = image.strip().lower()
     if lowered.startswith("data:") and not lowered.startswith("data:image/"):
         raise HomeAssistantError(
-            "image: a data: URL must be an image (data:image/...;base64,...)"
+            translation_domain=DOMAIN,
+            translation_key="image_not_an_image",
         )
     try:
         validate_dlimg_url(image, decode=True, policy=POLICY)
     except ValueError as err:
-        raise HomeAssistantError(f"image: {err}") from err
+        raise HomeAssistantError(
+            translation_domain=DOMAIN,
+            translation_key="image_rejected",
+            translation_placeholders={"error": str(err)},
+        ) from err
 
 
 def _has_dlimg(elements: Any) -> bool:
@@ -693,9 +683,9 @@ class PrintLabelTool(llm.Tool):
     """Preview or print a label."""
 
     name = "print_label"
+    title = "Preview or print a label"
     integration = DOMAIN
-    if _DESTRUCTIVE_ANNOTATIONS is not None:
-        annotations = _DESTRUCTIVE_ANNOTATIONS
+    annotations = _PRINT_ANNOTATIONS
     description = (
         "Preview or print a label on a Niimbot printer. Black and white only. First get the "
         "printer's label size, printhead width and dpi (list_printers) and the element reference "
@@ -710,81 +700,98 @@ class PrintLabelTool(llm.Tool):
         "Statuses: preview, printed, failed, in_progress (the print continues; check "
         "list_printers). Read the result's `warnings`."
     )
-    parameters = vol.Schema(
+    parameters = probatio.Schema(
         {
-            vol.Required(
+            probatio.Required(
                 "printer",
                 description="Address, device_id or device name from list_printers",
             ): cv.string,
-            vol.Optional(
+            probatio.Optional(
                 "payload",
                 description="Drawing elements (see get_payload_guide), black and white, "
                 "within width x height",
             ): [dict],
-            vol.Optional(
+            probatio.Optional(
                 "image",
                 description="https URL or data:image/...;base64 URL; fitted into the canvas",
             ): cv.string,
-            vol.Optional(
+            probatio.Optional(
                 "width",
                 description="Canvas width in px (across the printhead; not wider than the "
                 "printer's max_print_width_px). Default: the loaded label's width",
-            ): vol.All(vol.Coerce(int), vol.Range(min=1, max=MAX_SIDE_PX)),
-            vol.Optional(
+            ): probatio.All(
+                probatio.Coerce(int), probatio.Range(min=1, max=MAX_SIDE_PX)
+            ),
+            probatio.Optional(
                 "height",
                 description="Canvas height in px (along the label). Default: the loaded "
                 "label's height",
-            ): vol.All(vol.Coerce(int), vol.Range(min=1, max=MAX_SIDE_PX)),
-            vol.Optional(
+            ): probatio.All(
+                probatio.Coerce(int), probatio.Range(min=1, max=MAX_SIDE_PX)
+            ),
+            probatio.Optional(
                 "rotate",
                 default=0,
                 description="Degrees 0/90/180/270; 90 and 270 rotate the whole drawing, so "
                 "the label comes out height x width",
-            ): vol.All(vol.Coerce(int), vol.In([0, 90, 180, 270])),
-            vol.Optional(
+            ): probatio.All(probatio.Coerce(int), probatio.In([0, 90, 180, 270])),
+            probatio.Optional(
                 "density",
                 description="Print darkness; the range depends on the model (default: the "
                 "model's own default)",
-            ): vol.All(vol.Coerce(int), vol.Range(min=1, max=20)),
-            vol.Optional(
+            ): probatio.All(probatio.Coerce(int), probatio.Range(min=1, max=20)),
+            probatio.Optional(
                 "copies",
                 default=1,
                 description=f"Copies of the label (1-{MAX_COPIES})",
-            ): vol.All(vol.Coerce(int), vol.Range(min=1, max=MAX_COPIES)),
-            vol.Optional("background", default="white"): vol.In(list(BACKGROUNDS)),
-            vol.Optional(
+            ): probatio.All(
+                probatio.Coerce(int), probatio.Range(min=1, max=MAX_COPIES)
+            ),
+            probatio.Optional("background", default="white"): probatio.In(
+                list(BACKGROUNDS)
+            ),
+            probatio.Optional(
                 "preview",
                 default=True,
                 description="true (default): render only and return the picture, nothing is "
                 "printed. false: print for real (needs Allow AI printing on the printer)",
             ): cv.boolean,
-            vol.Optional(
+            probatio.Optional(
                 "wait", default=True, description="Wait for the print to finish"
             ): cv.boolean,
         }
     )
 
     def __init__(self, printer_summary: str = "") -> None:
-        """`printer_summary` (see _printer_summary) is appended to the description."""
+        """Append `printer_summary` (see _printer_summary) to the description."""
         if printer_summary:
             self.description = f"{type(self).description}\n{printer_summary}"
 
-    @_returns_tool_result
+    @override
     async def async_call(
         self,
         hass: HomeAssistant,
         tool_input: llm.ToolInput,
         llm_context: llm.LLMContext,
-    ) -> JsonObjectType:
+    ) -> llm.ToolResult:
+        """Preview the label, or print it when the printer's owner allows that."""
         await _require_admin(hass, llm_context)
         args = _validated(self.parameters, tool_input.tool_args)
+        return llm.ToolResult(data=await self._preview_or_print(hass, args))
+
+    async def _preview_or_print(
+        self, hass: HomeAssistant, args: dict[str, Any]
+    ) -> dict[str, Any]:
         entry = resolve_printer(hass, args["printer"])
         data = entry.runtime_data
         device = data.device
 
         has_payload, has_image = "payload" in args, "image" in args
         if has_payload == has_image:
-            raise HomeAssistantError("Give exactly one of `payload` or `image`.")
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="payload_or_image",
+            )
 
         preview = args["preview"]
         if not preview:
@@ -824,7 +831,10 @@ class PrintLabelTool(llm.Tool):
         else:
             payload = args["payload"]
             if not payload:
-                raise HomeAssistantError("payload is empty; add at least one element.")
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN,
+                    translation_key="payload_empty",
+                )
         try:
             # Decodes inline images: not on the event loop.
             await hass.async_add_executor_job(
@@ -835,14 +845,18 @@ class PrintLabelTool(llm.Tool):
                 POLICY,
             )
         except ValueError as err:
-            raise HomeAssistantError(str(err)) from err
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="payload_rejected",
+                translation_placeholders={"error": str(err)},
+            ) from err
         if has_payload:
             errors, warnings_found = _payload_issues(payload)
             if errors:
                 raise HomeAssistantError(
-                    "Invalid payload: "
-                    + "; ".join(errors[:10])
-                    + " (see get_payload_guide)"
+                    translation_domain=DOMAIN,
+                    translation_key="payload_invalid",
+                    translation_placeholders={"errors": "; ".join(errors[:10])},
                 )
             warnings += warnings_found
         if _has_dlimg(payload):
@@ -941,8 +955,8 @@ class PrintLabelTool(llm.Tool):
         self,
         hass: HomeAssistant,
         entry: NiimbotConfigEntry,
-        data: Any,
-        image: Any,
+        data: NiimbotRuntimeData,
+        image: Image.Image,
         density: int,
         label_type: int | None,
         copies: int,
@@ -962,12 +976,13 @@ class PrintLabelTool(llm.Tool):
             # printer) while the label rendered or while this job waited for the
             # printer's lock (a status poll can hold it for seconds): send_print
             # checks again once it holds that lock, before the printer is contacted.
-            try:
-                _require_ai_printing(hass, entry)
-            except HomeAssistantError as err:
-                raise _PrintRefused(str(err)) from err
+            _require_ai_printing(hass, entry)
             if getattr(entry, "runtime_data", None) is not data:
-                raise _PrintRefused(f"{entry.title} was reloaded; nothing was printed.")
+                raise _PrintRefused(
+                    translation_domain=DOMAIN,
+                    translation_key="entry_reloaded",
+                    translation_placeholders={"printer": entry.title},
+                )
 
         try:
             still_allowed()
@@ -1011,13 +1026,16 @@ class _PrintRefused(HomeAssistantError):
 def _require_ai_printing(hass: HomeAssistant, entry: NiimbotConfigEntry) -> None:
     """Refuse a real print unless the printer is loaded and its owner opted in."""
     if entry.state is not ConfigEntryState.LOADED:
-        raise HomeAssistantError(f"{entry.title} is not loaded; nothing was printed.")
+        raise _PrintRefused(
+            translation_domain=DOMAIN,
+            translation_key="entry_not_loaded",
+            translation_placeholders={"printer": entry.title},
+        )
     if not ai_printing_allowed(entry):
-        raise HomeAssistantError(
-            f"AI printing is not enabled for {_device_name(hass, entry)}. A person has to "
-            'turn on "Allow AI printing" in the printer\'s options (Settings > Devices & '
-            "services > Niimbot > Configure). Until then print_label can only preview "
-            "(preview=true)."
+        raise _PrintRefused(
+            translation_domain=DOMAIN,
+            translation_key="ai_printing_disabled",
+            translation_placeholders={"printer": _device_name(hass, entry)},
         )
 
 
@@ -1046,10 +1064,13 @@ def _take_slot(
     if previous is not None:
         wait_s = previous + interval - time.monotonic()
         if wait_s > 0:
-            what = "previewed" if preview else "printed on"
             raise HomeAssistantError(
-                f"Printer {entry.runtime_data.address} was {what} moments ago; "
-                f"retry after {int(wait_s) + 1} seconds."
+                translation_domain=DOMAIN,
+                translation_key="previewed_recently" if preview else "printed_recently",
+                translation_placeholders={
+                    "printer": entry.runtime_data.address,
+                    "seconds": str(int(wait_s) + 1),
+                },
             )
     mine = stamps[entry.entry_id] = time.monotonic()
     return previous, mine

@@ -11,15 +11,14 @@ a print holds the radio for the whole page, so overlapping jobs on one adapter
 would only congest it.
 """
 
-from __future__ import annotations
-
 import base64
-import inspect
-import io
 from collections.abc import Awaitable, Callable
 from functools import partial
+import io
+from typing import Any, cast
 
-import voluptuous as vol
+from PIL import Image as PILImage
+import probatio
 
 from homeassistant.components.image import Image
 from homeassistant.core import (
@@ -31,11 +30,17 @@ from homeassistant.core import (
 )
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.service import async_extract_config_entry_ids
+from homeassistant.util.json import JsonObjectType
 
 from .ble import require_ble_device
 from .const import DOMAIN
-from .niimprint import PrinterError
-from .niimprint.model import get_supported_label_type_codes, resolve_density
+from .data import NiimbotRuntimeData
+from .niimprint import NiimbotDevice
+from .niimprint.model import (
+    PrinterModelMeta,
+    get_supported_label_type_codes,
+    resolve_density,
+)
 from .render import DEFAULT_RENDER_WIDTH, render_image
 from .types import NiimbotConfigEntry
 
@@ -44,37 +49,22 @@ SERVICE_REFRESH_INFO = "refresh_info"
 
 # Keep the established action mapping intact: renderer/model code validates
 # payload and device-specific options after HA resolves action templates.
-PRINT_SCHEMA = vol.Schema({}, extra=vol.ALLOW_EXTRA)
+PRINT_SCHEMA = probatio.Schema({}, extra=probatio.ALLOW_EXTRA)
 
 
-def _max_print_width(meta) -> int | None:
+def _max_print_width(meta: PrinterModelMeta | None) -> int | None:
     """Return the printhead width when the metadata is exact, else None."""
     if not meta or meta.get("printheadPixelsEstimated"):
         return None
     return meta.get("printheadPixels") or None
 
 
-def _rotate_degrees(value) -> int | None:
+def _rotate_degrees(value: Any) -> int | None:
     """Return the requested rotation as an int; the selector may send floats."""
     try:
         return int(float(value))
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return None
-
-
-async def _extract_config_entry_ids(
-    hass: HomeAssistant, service: ServiceCall
-) -> set[str]:
-    """Extract entry ids with the signature this Home Assistant has.
-
-    2025.1 through 2025.9 require hass as the first argument. 2025.10 reads
-    service.hass itself. Passing hass on that version warns on every print,
-    and the argument is removed in 2026.10.
-    """
-    extract: Callable[..., Awaitable[set[str]]] = async_extract_config_entry_ids
-    if "hass" in inspect.signature(async_extract_config_entry_ids).parameters:
-        return await extract(hass, service)
-    return await extract(service)
 
 
 @callback
@@ -103,7 +93,7 @@ async def async_targeted_entries(
     No target and a single loaded printer selects that printer, so existing
     automations that call the service with only a payload keep working.
     """
-    entry_ids = await _extract_config_entry_ids(hass, service)
+    entry_ids = await async_extract_config_entry_ids(service)
     loaded = {
         entry.entry_id: entry
         for entry in hass.config_entries.async_loaded_entries(DOMAIN)
@@ -113,18 +103,18 @@ async def async_targeted_entries(
             loaded[entry_id] for entry_id in sorted(entry_ids) if entry_id in loaded
         ]
         if not targets:
-            raise HomeAssistantError(
-                "No loaded Niimbot printer matches the service target; "
-                "target a Niimbot device, one of its entities, or its area/label."
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="no_matching_printer"
             )
         return targets
     if len(loaded) == 1:
         return list(loaded.values())
     if not loaded:
-        raise HomeAssistantError("No Niimbot printer is set up.")
-    raise HomeAssistantError(
-        "More than one Niimbot printer is set up; "
-        "target a device or one of its entities."
+        raise ServiceValidationError(
+            translation_domain=DOMAIN, translation_key="no_printer_loaded"
+        )
+    raise ServiceValidationError(
+        translation_domain=DOMAIN, translation_key="several_printers"
     )
 
 
@@ -154,10 +144,14 @@ async def _run_targets(
             outcomes[address] = {"error": str(err)}
             errors.append(f"{address}: {err}")
     if errors and not service.return_response:
-        raise HomeAssistantError("; ".join(errors))
+        raise HomeAssistantError(
+            translation_domain=DOMAIN,
+            translation_key="several_printers_failed",
+            translation_placeholders={"errors": "; ".join(errors)},
+        )
     if not service.return_response:
         return None
-    return outcomes
+    return cast(JsonObjectType, outcomes)
 
 
 async def _async_print(hass: HomeAssistant, service: ServiceCall) -> ServiceResponse:
@@ -165,22 +159,22 @@ async def _async_print(hass: HomeAssistant, service: ServiceCall) -> ServiceResp
     return await _run_targets(hass, service, partial(_print_one, hass, service))
 
 
-def _encode_png(image) -> bytes:
+def _encode_png(image: PILImage.Image) -> bytes:
     """Encode the image in the executor, including Pillow's lazy work."""
     buffer = io.BytesIO()
     image.save(buffer, format="PNG")
     return buffer.getvalue()
 
 
-def label_render_defaults(device, rotate=None) -> dict:
+def label_render_defaults(device: NiimbotDevice, rotate: Any = None) -> dict[str, int]:
     """Width/height a render falls back to when the caller gives none.
 
     Uses the catalogue label of the loaded roll (clamped to the printhead),
     else narrows the default canvas to a printhead narrower than it.
     """
-    cloud = device._cloud_label_attrs or {}
+    cloud = device.cloud_label_attrs or {}
     max_width = _max_print_width(device.get_model_meta())
-    render_defaults: dict = {}
+    render_defaults: dict[str, int] = {}
     if cloud.get("print_width_px") is not None:
         # A catalogue label can be wider than the printhead (50 mm = 400 px vs
         # 384 px); the printer rejects anything wider, so clamp the default.
@@ -203,12 +197,18 @@ def check_print_width(image_width: int, max_width: int | None) -> None:
     """Refuse an image wider than the printhead (before any BLE work)."""
     if max_width and image_width > max_width:
         raise ServiceValidationError(
-            f"Image width {image_width}px exceeds the {max_width}px printhead of "
-            "this printer; reduce the width or rotate the image"
+            translation_domain=DOMAIN,
+            translation_key="image_too_wide",
+            translation_placeholders={
+                "width": str(image_width),
+                "max_width": str(max_width),
+            },
         )
 
 
-async def publish_image(hass: HomeAssistant, data, image) -> str:
+async def publish_image(
+    hass: HomeAssistant, data: NiimbotRuntimeData, image: PILImage.Image
+) -> str:
     """Show the image on the printer's image entity; return it as a data URL."""
     raw = await hass.async_add_executor_job(_encode_png, image)
     data.image_coordinator.async_set_updated_data(
@@ -218,18 +218,30 @@ async def publish_image(hass: HomeAssistant, data, image) -> str:
     return f"data:image/png;base64,{encoded}"
 
 
-def resolve_label_type(device, requested=None) -> int | None:
-    """The label type to print with, validated locally before any BLE work.
+def _whole_number(field: str, value: Any) -> int:
+    """Return a number from the action data, which no schema has checked."""
+    try:
+        return int(value)
+    except (TypeError, ValueError) as err:
+        raise ServiceValidationError(
+            translation_domain=DOMAIN,
+            translation_key="not_a_number",
+            translation_placeholders={"field": field, "value": str(value)},
+        ) from err
+
+
+def resolve_label_type(device: NiimbotDevice, requested: Any = None) -> int | None:
+    """Return the label type to print with, validated locally before any BLE work.
 
     ``requested`` wins, else the catalogue paper type of the loaded roll.
     Model metadata is populated by the coordinator and is available without
     BLE. If the model is not yet known the check is skipped; the fallback
     inside NiimbotDevice.print_image covers that.
     """
-    cloud = device._cloud_label_attrs or {}
+    cloud = device.cloud_label_attrs or {}
     model_meta = device.get_model_meta()
     if requested is not None:
-        requested_label_type = int(requested)
+        requested_label_type = _whole_number("label_type", requested)
     elif cloud.get("paper_type") is not None:
         requested_label_type = int(cloud["paper_type"])
     else:
@@ -238,33 +250,43 @@ def resolve_label_type(device, requested=None) -> int | None:
         supported_types = get_supported_label_type_codes(model_meta)
         if requested_label_type not in supported_types:
             raise ServiceValidationError(
-                f"Label type {requested_label_type} is not supported for this printer "
-                f"(supported label types: {supported_types})"
+                translation_domain=DOMAIN,
+                translation_key="label_type_not_supported",
+                translation_placeholders={
+                    "label_type": str(requested_label_type),
+                    "supported": ", ".join(str(code) for code in supported_types),
+                },
             )
     return requested_label_type
 
 
-def resolve_print_density(device, requested=None) -> int:
-    """Validate the density locally (the selector allows 1-20, most models stop
-    at 5); an omitted value falls back to the model's own default."""
+def resolve_print_density(device: NiimbotDevice, requested: Any = None) -> int:
+    """Validate the density locally, before any BLE work.
+
+    The selector allows 1-20, most models stop at 5; an omitted value falls back
+    to the model's own default.
+    """
+    density = _whole_number("density", requested) if requested is not None else None
     try:
-        return resolve_density(
-            device.get_model_meta(), int(requested) if requested is not None else None
-        )
+        return resolve_density(device.get_model_meta(), density)
     except ValueError as err:
-        raise ServiceValidationError(str(err)) from err
+        raise ServiceValidationError(
+            translation_domain=DOMAIN,
+            translation_key="density_not_supported",
+            translation_placeholders={"error": str(err)},
+        ) from err
 
 
 async def send_print(
     hass: HomeAssistant,
     entry: NiimbotConfigEntry,
-    image,
+    image: PILImage.Image,
     *,
     density: int,
     label_type: int | None,
     copies: int,
     before_send: Callable[[], None] | None = None,
-) -> dict:
+) -> dict[str, Any]:
     """Print the image over BLE. Raises HomeAssistantError on failure.
 
     ``before_send`` lets a caller refuse a job that waited in line: it runs first
@@ -272,7 +294,7 @@ async def send_print(
     What it raises is passed through unchanged (it is not turned into "Failed to
     print"). The `niimbot.print` action passes none.
     """
-    kwargs: dict[str, object] = {}
+    kwargs: dict[str, Any] = {}
     if before_send is not None:
         # First of all: an unloaded entry has no runtime data to look at.
         before_send()
@@ -295,11 +317,17 @@ async def send_print(
             copies=copies,
             **kwargs,
         )
-        # Push post-print RFID / heartbeat updates into entities immediately.
-        data.coordinator.async_set_updated_data(device.ble_data)
-        return result
-    except (PrinterError, RuntimeError, ValueError, ConnectionError) as err:
-        raise HomeAssistantError("Failed to print: %s" % err) from err
+    except HomeAssistantError:
+        raise  # what before_send refused
+    except Exception as err:
+        raise HomeAssistantError(
+            translation_domain=DOMAIN,
+            translation_key="print_failed",
+            translation_placeholders={"error": str(err) or type(err).__name__},
+        ) from err
+    # Push post-print RFID / heartbeat updates into entities immediately.
+    data.coordinator.async_set_updated_data(device.ble_data)
+    return result
 
 
 async def _print_one(
@@ -315,8 +343,14 @@ async def _print_one(
         image = await hass.async_add_executor_job(
             render_image, entry.entry_id, service, hass, render_defaults
         )
+    except HomeAssistantError:
+        raise
     except Exception as err:
-        raise ServiceValidationError("Failed to create image: %s" % err) from err
+        raise ServiceValidationError(
+            translation_domain=DOMAIN,
+            translation_key="render_failed",
+            translation_placeholders={"error": str(err) or type(err).__name__},
+        ) from err
 
     image_data = await publish_image(hass, data, image)
 
@@ -326,13 +360,14 @@ async def _print_one(
     check_print_width(image.width, max_width)
     label_type = resolve_label_type(device, service.data.get("label_type"))
     density = resolve_print_density(device, service.data.get("density"))
+    copies = _whole_number("copies", service.data.get("copies", 1))
     result = await send_print(
         hass,
         entry,
         image,
         density=density,
         label_type=label_type,
-        copies=int(service.data["copies"]) if "copies" in service.data else 1,
+        copies=copies,
     )
     result["image"] = image_data
     return result
@@ -354,13 +389,17 @@ async def _refresh_one(
     ble_device = require_ble_device(hass, data.address)
     try:
         refreshed = await device.refresh_info(ble_device)
-        data.coordinator.async_set_updated_data(refreshed)
-        return {
-            "density": refreshed.density,
-            "printspeed": refreshed.printspeed,
-            "labeltype": refreshed.labeltype,
-            "autoshutdowntime": refreshed.autoshutdowntime,
-            "battery_bucket": device._info_battery_bucket,
-        }
     except Exception as err:
-        raise HomeAssistantError("Failed to refresh printer info: %s" % err) from err
+        raise HomeAssistantError(
+            translation_domain=DOMAIN,
+            translation_key="refresh_failed",
+            translation_placeholders={"error": str(err) or type(err).__name__},
+        ) from err
+    data.coordinator.async_set_updated_data(refreshed)
+    return {
+        "density": refreshed.density,
+        "printspeed": refreshed.printspeed,
+        "labeltype": refreshed.labeltype,
+        "autoshutdowntime": refreshed.autoshutdowntime,
+        "battery_bucket": device.info_battery_bucket,
+    }

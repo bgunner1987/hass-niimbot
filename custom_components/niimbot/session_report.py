@@ -8,10 +8,8 @@ shares (a proxy with no free slot, a weak signal, a stack that stopped
 answering) come from the library.
 """
 
-from __future__ import annotations
-
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from blesession import (
     Failure,
@@ -26,8 +24,7 @@ from blesession import (
 )
 from blesession.hass import radio_facts
 
-if TYPE_CHECKING:
-    from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant
 
 # PrinterError stringifies as "Printer error: <CodeName>".
 _PRINTER_FAULTS: tuple[tuple[str, str], ...] = (
@@ -78,7 +75,7 @@ def likely_cause(
     operation: str,
     exc: BaseException | None = None,
 ) -> str:
-    """One sentence on what a failed session most likely means.
+    """Return one sentence on what a failed session most likely means.
 
     ``stage`` is the shared name (``connect``, ``transfer``, …) and ``detail``
     the printer's own (``prepare``, ``subscribe``, ``info``, …). Best effort —

@@ -1,37 +1,34 @@
 """Select entities for Niimbot printer settings."""
 
-from __future__ import annotations
-
-import logging
+from typing import override
 
 from homeassistant.components.select import SelectEntity
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.restore_state import RestoreEntity
-from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.update_coordinator import (
-    CoordinatorEntity,
-    DataUpdateCoordinator,
-)
 
 from .ble import require_ble_device
-from .entity import NiimbotBleEntity, NiimbotKeepLastKnown
+from .const import DOMAIN
+from .coordinator import NiimbotCoordinator
+from .entity import NiimbotKeepLastKnown
 from .niimprint import BLEData, NiimbotDevice
-from .types import NiimbotConfigEntry
 from .niimprint.model import (
     AUTO_SHUTDOWN_OPTIONS,
     auto_shutdown_index,
     auto_shutdown_option,
 )
+from .types import NiimbotConfigEntry
 
-_LOGGER = logging.getLogger(__name__)
+# One Bluetooth connection per printer: one action at a time.
+PARALLEL_UPDATES = 1
 
 
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: NiimbotConfigEntry,
-    async_add_entities: AddEntitiesCallback,
+    async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     """Set up Niimbot select entities."""
     coordinator = entry.runtime_data.coordinator
@@ -41,33 +38,29 @@ async def async_setup_entry(
     )
 
 
-class NiimbotAutoShutdownSelect(
-    NiimbotBleEntity,
-    NiimbotKeepLastKnown,
-    CoordinatorEntity[DataUpdateCoordinator[BLEData]],
-    SelectEntity,
-    RestoreEntity,
-):
+class NiimbotAutoShutdownSelect(NiimbotKeepLastKnown, SelectEntity, RestoreEntity):
     """Select for printer auto-shutdown time."""
 
     _attr_translation_key = "auto_shutdown"
-    _attr_icon = "mdi:timer-outline"
     _attr_entity_category = EntityCategory.CONFIG
     _attr_options = list(AUTO_SHUTDOWN_OPTIONS.values())
+    _restored_value: str | None
 
     def __init__(
         self,
-        coordinator: DataUpdateCoordinator[BLEData],
+        coordinator: NiimbotCoordinator,
         ble_data: BLEData,
         device: NiimbotDevice,
     ) -> None:
-        super().__init__(coordinator)
+        """Bind the select to its printer."""
+        super().__init__(coordinator, ble_data, "auto_shutdown")
         self._device = device
-        self._bind_printer(ble_data, "auto_shutdown")
 
+    @override
     def _has_known_value(self) -> bool:
         return self.current_option is not None
 
+    @override
     async def async_added_to_hass(self) -> None:
         """Load the last stored option for use until the printer reports one."""
         await super().async_added_to_hass()
@@ -77,17 +70,25 @@ class NiimbotAutoShutdownSelect(
             self._restored_value = option
 
     @property
+    @override
     def current_option(self) -> str | None:
+        """Return the option the printer reported, else the restored one."""
         live = auto_shutdown_option(self._device.ble_data.autoshutdowntime)
         return self._restored_value if live is None else live
 
+    @override
     async def async_select_option(self, option: str) -> None:
+        """Write the auto-shutdown time to the printer."""
+        # Home Assistant only passes one of `options`.
         index = auto_shutdown_index(option)
-        if index is None:
-            raise HomeAssistantError(f"Unknown auto shutdown option: {option}")
+        assert index is not None
         ble_device = require_ble_device(self.hass, self._device.address)
         try:
             data = await self._device.set_auto_shutdown(ble_device, index)
         except Exception as err:
-            raise HomeAssistantError(f"Failed to set auto shutdown: {err}") from err
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="set_auto_shutdown_failed",
+                translation_placeholders={"error": str(err) or type(err).__name__},
+            ) from err
         self.coordinator.async_set_updated_data(data)

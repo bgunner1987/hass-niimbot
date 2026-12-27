@@ -1,32 +1,29 @@
 """Switch entities for Niimbot printer settings."""
 
-from __future__ import annotations
-
-import logging
+from typing import Any, override
 
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.const import STATE_OFF, STATE_ON, EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.restore_state import RestoreEntity
-from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.update_coordinator import (
-    CoordinatorEntity,
-    DataUpdateCoordinator,
-)
 
 from .ble import require_ble_device
-from .entity import NiimbotBleEntity, NiimbotKeepLastKnown
+from .const import DOMAIN
+from .coordinator import NiimbotCoordinator
+from .entity import NiimbotKeepLastKnown
 from .niimprint import BLEData, NiimbotDevice
 from .types import NiimbotConfigEntry
 
-_LOGGER = logging.getLogger(__name__)
+# One Bluetooth connection per printer: one action at a time.
+PARALLEL_UPDATES = 1
 
 
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: NiimbotConfigEntry,
-    async_add_entities: AddEntitiesCallback,
+    async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     """Set up Niimbot switch entities."""
     coordinator = entry.runtime_data.coordinator
@@ -36,35 +33,31 @@ async def async_setup_entry(
     )
 
 
-class NiimbotConnectionSoundSwitch(
-    NiimbotBleEntity,
-    NiimbotKeepLastKnown,
-    CoordinatorEntity[DataUpdateCoordinator[BLEData]],
-    SwitchEntity,
-    RestoreEntity,
-):
+class NiimbotConnectionSoundSwitch(NiimbotKeepLastKnown, SwitchEntity, RestoreEntity):
     """Switch for Bluetooth connection beep."""
 
     _attr_translation_key = "connection_sound"
-    _attr_icon = "mdi:volume-high"
     _attr_entity_category = EntityCategory.CONFIG
+    _restored_value: bool | None
 
     def __init__(
         self,
-        coordinator: DataUpdateCoordinator[BLEData],
+        coordinator: NiimbotCoordinator,
         ble_data: BLEData,
         device: NiimbotDevice,
     ) -> None:
-        super().__init__(coordinator)
+        """Bind the switch to its printer."""
+        super().__init__(coordinator, ble_data, "connection_sound")
         self._device = device
-        self._bind_printer(ble_data, "connection_sound")
 
+    @override
     def _has_known_value(self) -> bool:
         return (
             self._restored_value is not None
             or self.coordinator.data.sensors.get("connection_sound") is not None
         )
 
+    @override
     async def async_added_to_hass(self) -> None:
         """Load the last stored state for use until the printer reports one."""
         await super().async_added_to_hass()
@@ -74,7 +67,9 @@ class NiimbotConnectionSoundSwitch(
             self._restored_value = value == STATE_ON
 
     @property
+    @override
     def is_on(self) -> bool:
+        """Return whether the printer beeps when a device connects."""
         # Until the printer reports it, the sensors hold only the configured
         # seed, so a restored value takes precedence over it.
         if self._restored_value is not None:
@@ -84,10 +79,14 @@ class NiimbotConnectionSoundSwitch(
             return bool(self._device.connection_sound)
         return bool(value)
 
-    async def async_turn_on(self, **kwargs) -> None:
+    @override
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        """Turn the connection sound on."""
         await self._set_sound(True)
 
-    async def async_turn_off(self, **kwargs) -> None:
+    @override
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        """Turn the connection sound off."""
         await self._set_sound(False)
 
     async def _set_sound(self, on: bool) -> None:
@@ -95,5 +94,9 @@ class NiimbotConnectionSoundSwitch(
         try:
             data = await self._device.set_connection_sound(ble_device, on)
         except Exception as err:
-            raise HomeAssistantError(f"Failed to set connection sound: {err}") from err
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="set_connection_sound_failed",
+                translation_placeholders={"error": str(err) or type(err).__name__},
+            ) from err
         self.coordinator.async_set_updated_data(data)

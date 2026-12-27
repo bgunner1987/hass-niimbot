@@ -1,28 +1,145 @@
 {
-    "services": {
-        "print": {
-            "service": "mdi:printer-wireless"
-        }
+  "entity": {
+    "binary_sensor": {
+      "connection": {
+        "default": "mdi:bluetooth-connect"
+      },
+      "cover": {
+        "default": "mdi:tray"
+      },
+      "paper": {
+        "default": "mdi:label-outline"
+      },
+      "rfid": {
+        "default": "mdi:nfc-variant"
+      },
+      "ribbon_paper": {
+        "default": "mdi:filmstrip"
+      },
+      "ribbon_rfid": {
+        "default": "mdi:nfc-variant"
+      }
     },
-    "entity": {
-        "button": {
-            "calibrate_label_position": {
-                "default": "mdi:format-vertical-align-center"
-            },
-            "calibrate_roll_feed": {
-                "default": "mdi:ruler"
-            },
-            "reset_printer_settings": {
-                "default": "mdi:restart"
-            },
-            "print_test_page": {
-                "default": "mdi:printer-eye"
-            }
-        },
-        "sensor": {
-            "cloud_label_info": {
-                "default": "mdi:cloud-search-outline"
-            }
-        }
+    "button": {
+      "calibrate_label_position": {
+        "default": "mdi:format-vertical-align-center"
+      },
+      "calibrate_roll_feed": {
+        "default": "mdi:ruler"
+      },
+      "print_test_page": {
+        "default": "mdi:printer-eye"
+      },
+      "reset_printer_settings": {
+        "default": "mdi:restart"
+      }
+    },
+    "select": {
+      "auto_shutdown": {
+        "default": "mdi:timer-outline"
+      }
+    },
+    "sensor": {
+      "cloud_label_info": {
+        "default": "mdi:cloud-search-outline"
+      },
+      "colour_support": {
+        "default": "mdi:palette"
+      },
+      "consumable_type": {
+        "default": "mdi:tag-text"
+      },
+      "consumable_usage": {
+        "default": "mdi:percent"
+      },
+      "density": {
+        "default": "mdi:printer-3d-nozzle"
+      },
+      "error_count": {
+        "default": "mdi:alert-circle-outline"
+      },
+      "label_sku": {
+        "default": "mdi:barcode"
+      },
+      "labels_remaining": {
+        "default": "mdi:label-multiple"
+      },
+      "labels_total": {
+        "default": "mdi:label"
+      },
+      "labels_used": {
+        "default": "mdi:label-off"
+      },
+      "labeltype": {
+        "default": "mdi:tag-outline"
+      },
+      "last_error": {
+        "default": "mdi:alert-circle-outline"
+      },
+      "last_failure": {
+        "default": "mdi:clock-alert-outline"
+      },
+      "lighting_error": {
+        "default": "mdi:lightbulb-alert-outline"
+      },
+      "print_area": {
+        "default": "mdi:resize"
+      },
+      "print_progress": {
+        "default": "mdi:progress-helper"
+      },
+      "printhead_temperature": {
+        "default": "mdi:thermometer"
+      },
+      "printspeed": {
+        "default": "mdi:speedometer"
+      },
+      "protocol_version": {
+        "default": "mdi:numeric"
+      },
+      "ribbon_remaining": {
+        "default": "mdi:filmstrip"
+      },
+      "ribbon_sku": {
+        "default": "mdi:barcode"
+      },
+      "ribbon_tag_uuid": {
+        "default": "mdi:identifier"
+      },
+      "ribbon_total": {
+        "default": "mdi:film"
+      },
+      "ribbon_type": {
+        "default": "mdi:tag-text"
+      },
+      "ribbon_usage": {
+        "default": "mdi:percent"
+      },
+      "ribbon_used": {
+        "default": "mdi:filmstrip-box"
+      },
+      "tag_uuid": {
+        "default": "mdi:identifier"
+      },
+      "voltage_state": {
+        "default": "mdi:flash-outline"
+      },
+      "wifi_rssi": {
+        "default": "mdi:wifi"
+      }
+    },
+    "switch": {
+      "connection_sound": {
+        "default": "mdi:volume-high"
+      }
     }
+  },
+  "services": {
+    "print": {
+      "service": "mdi:printer-wireless"
+    },
+    "refresh_info": {
+      "service": "mdi:refresh"
+    }
+  }
 }

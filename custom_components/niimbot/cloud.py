@@ -11,14 +11,13 @@ service omits width/height/label_type, supply defaults (print_*_px after applyin
 the catalogue rotate so the bitmap matches the physical label orientation).
 """
 
-from __future__ import annotations
-
 import asyncio
 import logging
 import time
 from typing import Any, NotRequired, TypedDict
 
 import aiohttp
+
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.storage import Store
@@ -39,6 +38,8 @@ _NEGATIVE_RECHECK_SECONDS = 7 * 24 * 3600
 
 
 class LabelInfo(TypedDict):
+    """What the catalogue knows about one label."""
+
     label_name: str | None
     catalog_barcode: NotRequired[str | None]
     label_width_mm: float | None
@@ -75,11 +76,11 @@ def _mm_to_px(mm: Any, dpi: int | None) -> int | None:
         return None
     try:
         return max(1, round(float(mm) / 25.4 * int(dpi)))
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return None
 
 
-def _pick_name(data: dict) -> str | None:
+def _pick_name(data: dict[str, Any]) -> str | None:
     """Pick a display name from names / labelNames / name.
 
     Prefer English, then Korean, then any non-empty entry, then ``name``.
@@ -93,30 +94,32 @@ def _pick_name(data: dict) -> str | None:
     for lang in ("en", "ko"):
         if by_lang.get(lang):
             return by_lang[lang]
-    if data.get("name"):
-        return data["name"]
+    if name := data.get("name"):
+        return str(name)
     return next(iter(by_lang.values()), None)
 
 
-def parse_label_data(data: dict) -> LabelInfo:
+def parse_label_data(data: dict[str, Any]) -> LabelInfo:
     """Map a catalogue ``data`` object to LabelInfo (no network)."""
     width_mm = data.get("width")
     height_mm = data.get("height")
     dpi_raw = data.get("paccuracyName")
     try:
         dpi = int(dpi_raw) if dpi_raw is not None else None
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         dpi = None
 
     rotate = data.get("rotate")
     try:
         rotate_i = int(rotate) if rotate is not None else None
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         rotate_i = None
 
+    print_width_px: int | None
+    print_height_px: int | None
     width_px = _mm_to_px(width_mm, dpi)
     height_px = _mm_to_px(height_mm, dpi)
-    # Catalogue canvas may be rotated vs the print bitmap (e.g. 30×50 @ 270 → 400×240).
+    # Catalogue canvas may be rotated vs the print bitmap (e.g. 30x50 @ 270 becomes 400x240).
     if rotate_i in (90, 270) and width_px is not None and height_px is not None:
         print_width_px, print_height_px = height_px, width_px
     else:
@@ -176,18 +179,21 @@ class LabelCloudLookup:
     """Resolves a label barcode to name/size/preview via the NIIMBOT cloud catalogue."""
 
     def __init__(self, hass: HomeAssistant) -> None:
+        """Prepare the lookup; the cache is read on first use."""
         self._hass = hass
-        self._store: Store = Store(hass, _STORE_VERSION, _STORE_KEY)
-        self._cache: dict[str, dict] | None = None
+        self._store: Store[dict[str, dict[str, Any]]] = Store(
+            hass, _STORE_VERSION, _STORE_KEY
+        )
+        self._cache: dict[str, dict[str, Any]] | None = None
         self.last_result_definitive: bool = False
         self.last_source: str | None = None  # "cache" | "network"
         self.last_error: str | None = None
 
-    async def _load_cache(self) -> dict[str, dict]:
+    async def _load_cache(self) -> dict[str, dict[str, Any]]:
         if self._cache is None:
             try:
                 self._cache = await self._store.async_load() or {}
-            except Exception as err:  # noqa: BLE001 — cache is optional
+            except Exception as err:  # noqa: BLE001 - cache is optional
                 _LOGGER.warning(
                     "Failed to load cloud label cache: %s", _format_error(err)
                 )
@@ -214,26 +220,27 @@ class LabelCloudLookup:
             else:
                 self.last_result_definitive = True
                 self.last_source = "cache"
-                return entry.get("info")
+                info: LabelInfo | None = entry.get("info")
+                return info
 
-        info, definitive = await self._fetch(barcode)
+        fetched, definitive = await self._fetch(barcode)
         self.last_result_definitive = definitive
         self.last_source = "network"
         if not definitive:
             return None
 
         cache[barcode] = (
-            {"info": dict(info), "checked_at": time.time()}
-            if info is not None
+            {"info": dict(fetched), "checked_at": time.time()}
+            if fetched is not None
             else {"negative": True, "checked_at": time.time()}
         )
         try:
             await self._store.async_save(cache)
-        except Exception as err:  # noqa: BLE001 — still return the network result
+        except Exception as err:  # noqa: BLE001 - still return the network result
             _LOGGER.warning(
                 "Failed to persist cloud label cache: %s", _format_error(err)
             )
-        return info
+        return fetched
 
     async def _fetch(self, barcode: str) -> tuple[LabelInfo | None, bool]:
         """Return (info, definitive). definitive is False for retryable failures."""
@@ -270,7 +277,7 @@ class LabelCloudLookup:
                 self.last_error,
             )
             return None, False
-        except Exception as err:  # noqa: BLE001 — never raise into the poll loop
+        except Exception as err:  # noqa: BLE001 - never raise into the poll loop
             self.last_error = _format_error(err)
             _LOGGER.debug(
                 "Cloud label lookup failed (%s); check network access and retry",

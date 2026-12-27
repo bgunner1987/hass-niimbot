@@ -6,15 +6,10 @@ integration's policy and fonts, and turns its errors into `HomeAssistantError`.
 Renders are always 1-bit black/white, like the trusted print path.
 """
 
-from __future__ import annotations
-
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
-from homeassistant.util.hass_dict import HassKey
 from imagespec import RenderError
 from imagespec.untrusted import (
     ALLOWED_TYPES,
@@ -23,6 +18,10 @@ from imagespec.untrusted import (
     validate_untrusted_payload,
 )
 from PIL import Image
+
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.util.hass_dict import HassKey
 
 from .const import DOMAIN
 
@@ -85,7 +84,11 @@ async def render_untrusted(
             payload, False, canvas_of(width, height, rotate), POLICY
         )
     except ValueError as err:
-        raise HomeAssistantError(str(err)) from err
+        raise HomeAssistantError(
+            translation_domain=DOMAIN,
+            translation_key="payload_rejected",
+            translation_placeholders={"error": str(err)},
+        ) from err
     try:
         return await get_sandbox(hass).render(
             payload,
@@ -98,4 +101,8 @@ async def render_untrusted(
             dither=False,
         )
     except RenderError as err:  # SandboxError included
-        raise HomeAssistantError(str(err)) from err
+        raise HomeAssistantError(
+            translation_domain=DOMAIN,
+            translation_key="payload_rejected",
+            translation_placeholders={"error": str(err)},
+        ) from err
