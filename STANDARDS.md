@@ -114,3 +114,13 @@ HACS9개·Hassfest 및 HA4조합 각151passed를 점검표에 기록했습니다
 - 사용자 요청에 따라 현재 중앙 참조를 immutable `v1.0.0` / resolved SHA `44349ee5621eea5d80e5c427f7a2435d2c2491bb`로 전환했습니다. 중앙 workflow/action caller는 exact release tag를, `standards-ref`는 resolved full SHA를 사용합니다.
 - 범위는 중앙 참조·기록 정합화뿐입니다. 기존 지원 최소, 통합 버전, manifest, 런타임 요구사항, 구현, 테스트와 CI의 caller-owned 설정은 보존했습니다.
 - 과거 SHA·검증·예외 기록은 역사적 증거로 보존합니다. 이번 변경은 generated reference-only 범위이므로 GOV-05 자체 검토이며 PR CI/병합은 대기 상태입니다.
+
+## 2026-12-27 Home Assistant 2026.12 기준 전환
+
+- 중앙 참조 `v1.3.3` / `39463345df66063305065891c32b184c41cfadc4`와 GOV 절차는 그대로 유지합니다. 위의 과거 최소 HA·Python·버전 기록은 역사적 증거로 보존하며 현재 값은 이 절을 따릅니다.
+- 지원 최소 HA를 `2026.12.0`(Python `3.14`)으로 올렸습니다. 근거: 통합이 2026.12 API를 사용하고 이전 버전용 호환 코드를 제거했습니다. current는 HA `2026.12.3`입니다.
+- 테스트 플러그인을 중단된 `pytest-homeassistant-custom-component`에서 공식 후속 `pytest-homeassistant`로 바꿨습니다. manifest는 `blesession`과 `imagespec`을 정확한 버전으로 고정하므로 별도의 라이브러리 최소 모드는 사용하지 않습니다.
+- `integration_type: device`와 `connectivity`를 선언했습니다. 이전 기록의 "integration_type 미선언 유지"를 대체합니다. categories는 변경하지 않았습니다.
+- HA-12: 비식별화된 diagnostics 다운로드를 추가했습니다. 주소·이름·일련번호·태그 ID·라디오 이름·원문 오류를 제거합니다. 기존 로컬 진단 센서의 `via`/`advertised_via`와 원문 오류 속성은 기존 사용자 계약을 위해 유지하므로 이 속성에 대한 범위예외는 계속됩니다. 속성을 공개할 때는 여전히 사용자가 비식별화해야 합니다.
+- 품질 등급 기록은 `custom_components/niimbot/quality_scale.yaml`에 있습니다. `entity-unavailable`은 `todo`입니다. 프린터가 꺼져 있을 때 마지막 값을 유지하는 문서화된 동작([docs/entities.md](docs/entities.md))을 이 저장소의 계약으로 우선하기 때문입니다.
+- 남은 검증: 중앙 payload 계약, 중앙 검사기, 최소 HA 환경, 원격 CI, 실물 프린터. 상태는 [ADOPTION_CHECKLIST.md](ADOPTION_CHECKLIST.md)의 같은 날짜 기록을 참조합니다.

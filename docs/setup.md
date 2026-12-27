@@ -2,7 +2,7 @@
 
 ## Install
 
-Requires HA 2025.1.0 or later and Python 3.13 or later for the existing blesession/imagespec requirements. HA 2025.1 running Python 3.12 cannot install those packages.
+Requires Home Assistant 2026.12.0 or later.
 
 1. In HACS, search for **Niimbot** in the default catalog and install it, or copy `custom_components/niimbot` into your Home Assistant configuration.
 2. Restart Home Assistant.
@@ -25,7 +25,7 @@ bluetooth_proxy:
 
 Source: [Bluetooth proxy setup](https://github.com/eigger/blesession/blob/main/docs/bluetooth.md), reviewed 2026-10-18. This guidance does not certify a physical Niimbot/proxy combination.
 
-Power on and wake the printer before discovery or printing, charge it, load the matching roll and close the cover. Disconnect the NIIMBOT phone app or other BLE clients first. This integration connects through HA Bluetooth; its config flow does not ask for a PIN, bonding procedure or account login. Model/firmware-specific authentication beyond this flow has not been verified. See [Niimbot troubleshooting](troubleshooting.md) for model and transport failures.
+Power on and wake the printer before discovery or printing, charge it, load the matching roll and close the cover. Disconnect the NIIMBOT phone app or other BLE clients first. Home Assistant connects once to check the printer before it is added, so keep it on until the form closes. This integration connects through HA Bluetooth; its config flow does not ask for a PIN, bonding procedure or account login. Model/firmware-specific authentication beyond this flow has not been verified. See [Niimbot troubleshooting](troubleshooting.md) for model and transport failures.
 
 ## Integration options
 
@@ -33,9 +33,11 @@ Open **Settings → Devices & services → Niimbot → Configure**.
 
 | Option | Default | Description |
 |---|---:|---|
-| Scan interval | 600 seconds | How often printer status is polled (10–9999 seconds) |
 | Keep connection | Off | Keep the BLE connection open between polls and print jobs |
 | Fetch label info online | Off | Look up the loaded label's name and dimensions from its product code (barcode) |
+| Allow AI printing | Off | Let AI agents print real labels on this printer |
+
+Printer status is polled every 10 minutes. The interval can no longer be changed in the form; an interval saved with an earlier version stays in use. To poll more often, call `niimbot.refresh_info` from an automation.
 
 Online lookup sends the label product code only. It does not send the printer serial number, RFID tag ID or other device identifiers.
 

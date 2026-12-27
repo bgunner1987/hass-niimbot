@@ -16,7 +16,7 @@ When a label does not print, the integration has usually already recorded why. T
 
 Start with the [Bluetooth proxy setup](https://github.com/eigger/blesession/blob/main/docs/bluetooth.md). Wake the printer with its power button, charge it, load the matching roll and close the cover. Close the NIIMBOT phone app and other BLE clients: an occupied printer may advertise but refuse connections. Discovery is advertisement reception, not proof of GATT connection or a successful print.
 
-The config flow does not request an account, PIN or bonding. Additional model/firmware authentication is unverified; report the exact model and firmware. Transport options are polling interval and **Keep Connection**; ESL-specific retry/debounce options are not provided.
+The config flow does not request an account, PIN or bonding. Additional model/firmware authentication is unverified; report the exact model and firmware. The only transport option is **Keep Connection**; ESL-specific retry/debounce options are not provided.
 
 | Model / condition | Check |
 |---|---|
@@ -171,6 +171,6 @@ Use the existing [Issues](https://github.com/eigger/hass-niimbot/issues) reporti
 
 Debug logging is rarely needed; if asked, add `custom_components.niimbot: debug` under `logger:` and reproduce once.
 
-Include HA, integration, blesession (if known) and ESPHome versions, proxy model/revision, printer firmware, failure time and reproduction steps. Remove Bluetooth/MAC addresses, printer names/serial numbers, internal IPs/hostnames, tokens and private label contents from attributes, logs and images. This integration provides diagnostic entity attributes, not a diagnostics-download action. Enable only `custom_components.niimbot` for the relevant reproduction interval and disable debug logging afterward.
+Include HA, integration, blesession (if known) and ESPHome versions, proxy model/revision, printer firmware, failure time and reproduction steps. Remove Bluetooth/MAC addresses, printer names/serial numbers, internal IPs/hostnames, tokens and private label contents from attributes, logs and images. **Settings → Devices & services → Niimbot → ⋮ → Download diagnostics** saves the last session reports, the printer model and the options with addresses, names, serial numbers, tag IDs and raw error texts removed; entity attributes are not redacted. Enable only `custom_components.niimbot` for the relevant reproduction interval and disable debug logging afterward.
 
 Session entity attributes intentionally retain the actual Bluetooth route and error detail so an operator can distinguish printers, proxies and transport failures. They are local operational state, not an automatically redacted export. Review and redact them before sharing; the integration logs only session stages and outcomes, not the complete report or packet payloads.

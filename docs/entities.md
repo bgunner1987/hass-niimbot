@@ -1,6 +1,6 @@
 # Entities
 
-Entities are added to each Niimbot printer device. Availability depends on the printer model, firmware capabilities, and the selected integration options.
+Entities are added to each Niimbot printer device. Entities for features of a printer that was off when Home Assistant started are added as soon as it has been reached. Availability depends on the printer model, firmware capabilities, and the selected integration options.
 
 | Entity type | Entities | Availability / notes |
 |---|---|---|

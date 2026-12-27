@@ -351,3 +351,19 @@ PR 생성·동일 head의 Tests/Validate 및 독립 최종 리뷰를 기록합�
 - `install_dependency_automation.py <repo> --release v1.3.1` plan applied through the same renderer; domain/packages come from the existing trusted updater. Existing manifest bytes and minimum HA metadata preserved. New job alone receives contents/pull-requests/actions write; default token permissions remain read. Existing repository Actions PR permission was already enabled and was not changed.
 - Local Python3.14.5 central `check_integration.py` and checksum-verified actionlint1.7.12 passed. Central v1.3.1 implementation:297 tests;20 manifest behavior fixtures, independent lease/race review, Ruff0.17.4 and check_repository passed. The v1.3.0 merge-condition failure is preserved as failure; v1.3.1 adds a protected PR readiness wait and error detail logging without changing inputs or permissions. This generated CI-only change does not require rebuilding each HA environment locally; per-repository minimum/current/package-minimum/payload/browser CI remains required and is recorded on this PR. No hardware verification or full re-adoption claim.
 - Only selected same-major manifest bot PRs can be automatically squash-merged after fresh exact-head validator runs. Major/custom/unrelated changes remain manual. Version/tag/release creation is separate user-authorized work, not performed by this controller. Residual base-push race and strict up-to-date policy are documented in [central automation guide](https://github.com/eigger/hass-repo-standards/blob/v1.3.1/docs/dependency-automation.md).
+
+
+## 2026-12-27 Home Assistant 2026.12 and Integration Quality Scale
+
+- Base `417fb97`, candidate `5.1.0`. Central references stay at v1.3.3; the current values and the HA-12 update are in [STANDARDS.md](STANDARDS.md#2026-12-27-home-assistant-202612-기준-전환). Older records above are kept as history.
+- Declared minimum HA `2026.12.0` / Python `3.14` in hacs.json, both README files, requirements and the Tests workflow. Reason: APIs of that release are used without fallbacks.
+
+| Environment | HA / pytest-homeassistant | blesession / imagespec | Result |
+|---|---|---|---|
+| current | 2026.12.3 / 2026.12.3 | 0.10.0 / 1.3.0 | **897 passed** |
+| declared minimum | 2026.12.0 / 2026.12.0 | 0.10.0 / 1.3.0 | **897 passed** |
+
+- Command: `python -m pytest tests/components/niimbot/ --timeout 120 --ignore=tests/components/niimbot/test_payload_examples.py`. Line coverage 98 %, lowest module 96 %, config flow 100 %.
+- Before/after comparison against the simulated printer (setup, a print, printer off): unique IDs, entity IDs, states, units, attributes, device data and the packets sent to the printer are the same, apart from icons that now come from `icons.json`.
+- Local Hassfest (custom mode), Ruff, Pylint and strict mypy with the Core configuration: no findings.
+- TODO: the central payload contract and `check_integration.py` (the standards checkout was not available), remote CI including the changed `dependency-modes`, and a print on a real printer. Do not record these as PASS from this entry.

@@ -6,18 +6,18 @@ Report reproducible bugs in [Issues](https://github.com/eigger/hass-niimbot/issu
 
 The HACS package lives in `custom_components/niimbot/`. Follow the [Core-aligned module and lifecycle rules](https://github.com/eigger/hass-repo-standards/blob/v1.0.0/docs/home-assistant.md): config flow manages configuration, platform modules own entities, `entity.py` shares registry binding, `data.py` holds typed entry runtime state, and `niimprint/` handles printer protocol. Keep existing domain, entry and entity unique IDs stable. Background work and connections must be released on unload and failed setup. Use public HA APIs supported by the declared minimum.
 
-Runtime requirements come from `custom_components/niimbot/manifest.json`. Preserve requirement extras and operators. Follow the [dependency addition procedure](https://github.com/eigger/hass-repo-standards/blob/v1.0.0/docs/dependencies.md) when changing them; test exact library lower bounds as well as resolver-selected versions. HA component dependencies are distinct from PyPI requirements. Test and lint tools belong in their own requirements files. Do not raise minimum HA or library versions merely to accommodate newer test tooling.
+Runtime requirements come from `custom_components/niimbot/manifest.json`. Preserve requirement extras and the exact pins. Follow the [dependency addition procedure](https://github.com/eigger/hass-repo-standards/blob/v1.0.0/docs/dependencies.md) when changing them; the manifest pins exact versions, as Home Assistant asks of integrations. HA component dependencies are distinct from PyPI requirements. Test and lint tools belong in their own requirements files. Do not raise minimum HA or library versions merely to accommodate newer test tooling.
 
 ## Reproduce the test environments
 
 Run from the repository root, using a separate virtual environment for each row:
 
-| Scope | Python | Home Assistant | pytest-homeassistant-custom-component | Requirements |
+| Scope | Python | Home Assistant | pytest-homeassistant | Requirements |
 |---|---|---|---|---|
-| Current | 3.14 | 2026.10.2 | 0.13.373 | `requirements_test.txt` |
-| Declared HA minimum | 3.13 | 2025.1.0 | 0.13.201 | `requirements_test_min.txt` |
+| Current | 3.14 | 2026.12.3 | 2026.12.3 | `requirements_test.txt` |
+| Declared HA minimum | 3.14 | 2026.12.0 | 2026.12.0 | `requirements_test_min.txt` |
 
-The existing runtime library versions require Python 3.13 or later. HA 2025.1 running Python 3.12 cannot install them. The support minimum in `hacs.json` remains 2025.1.0. Current testing and the support minimum are independent policies.
+The support minimum in `hacs.json` is 2026.12.0: the integration uses APIs that came with that release and has no fallbacks for older ones. Current testing and the support minimum are independent policies. Do not install `pytest-homeassistant` next to the discontinued `pytest-homeassistant-custom-component`; both bring the same fixtures.
 
 For current testing:
 
@@ -43,9 +43,15 @@ python -m pytest tests/components/niimbot/ -q --timeout 120 --ignore=tests/compo
 
 Bootstrap HA to read its component manifests, then resolve the complete requirement set together as shown above; do not install component pins in isolation.
 
-For minimum HA, create a separate Python 3.13 virtual environment and substitute `requirements_test_min.txt`. To test exact library minimums in either HA environment, add `blesession==0.9.0` and `imagespec[datamatrix]==1.1.0` constraints to installation, confirm installed versions and rerun `pip check` and the payload contract followed by the same regression suite. The Tests workflow runs both dependency modes for both HA environments.
+For minimum HA, create a separate Python 3.14 virtual environment and substitute `requirements_test_min.txt`. The manifest pins exact versions of `blesession` and `imagespec`, so both environments run with the versions users get. Change a pin only together with a run of the payload contract and the regression suite.
 
 Tests follow the [real HA testing policy](https://github.com/eigger/hass-repo-standards/blob/v1.0.0/docs/testing.md). `tests/components/niimbot/` uses actual HA fixtures, config flow/entry loading, platform entities and unloading. Mock external Bluetooth transport or cloud responses, not HA core modules. Protocol regression tests supplement these integration tests. See [ADOPTION_CHECKLIST.md](ADOPTION_CHECKLIST.md) for actual executed versions, results and limitations; the table above is the environment contract, not an assertion that every check has run.
+
+`simulated_printer.py` answers on the Bluetooth connection itself, so tests that use its fixture run the real protocol code. Use it for new tests of setup, polling, printing and the controls.
+
+## Quality scale
+
+`custom_components/niimbot/quality_scale.yaml` records how the integration follows the [Integration Quality Scale](https://developers.home-assistant.io/docs/core/integration-quality-scale/). Update it when a change affects a rule; a rule that is not met stays `todo` with the reason.
 
 ## Validation and releases
 
