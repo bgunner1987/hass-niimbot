@@ -116,3 +116,30 @@ def test_render_image_per_element_dither():
 
     unique_dither = {img_dither.getpixel((x, y)) for y in range(h) for x in range(w)}
     assert unique_dither == {(0, 0, 0), (255, 255, 255)}
+
+
+async def test_fonts_and_history_come_from_home_assistant(hass, tmp_path):
+    """Bundled fonts first, then /config/www/fonts; paths in the name are ignored."""
+    from datetime import timedelta
+    from unittest.mock import patch
+
+    from homeassistant.util import dt as dt_util
+
+    from custom_components.niimbot.render import _make_context
+
+    (tmp_path / "own.ttf").write_bytes(b"font")
+    with patch.object(hass.config, "path", return_value=str(tmp_path)):
+        context = _make_context(hass, default_font="ppb.ttf", palette=["black"])
+        assert context.font_resolver("ppb.ttf").endswith("niimbot/fonts/ppb.ttf")
+        assert context.font_resolver("../../own.ttf") == str(tmp_path / "own.ttf")
+        assert context.font_resolver("missing.ttf") is None
+
+    start = dt_util.utcnow() - timedelta(hours=1)
+    end = dt_util.utcnow()
+    with patch(
+        "custom_components.niimbot.render.get_significant_states",
+        return_value={"sensor.a": []},
+    ) as history:
+        assert context.history_provider(("sensor.a",), start, end) == {"sensor.a": []}
+    assert history.call_args.kwargs["entity_ids"] == ["sensor.a"]
+    assert history.call_args.kwargs["start_time"] == start

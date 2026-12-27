@@ -671,3 +671,36 @@ def test_a_failed_print_still_carries_the_link_facts():
             assert trace.as_dict()["chunk_size"] == 237
 
     run(_test())
+
+
+@pytest.mark.parametrize(
+    ("stage", "detail", "operation", "sentence"),
+    [
+        (stages.CONNECT, None, "print", "Turn it on and keep it in range"),
+        (stages.CONNECT, None, "update", "often off or asleep"),
+        (stages.SESSION, "subscribe", "print", "did not accept notifications"),
+        (stages.SESSION, "prepare", "print", "job setup failed"),
+        (stages.SESSION, "info", "update", "did not answer a status read"),
+        (stages.TRANSFER, None, "print", "while the label was being sent"),
+        (stages.FINISH, None, "print", "only the status read afterwards"),
+        (stages.SESSION, "calibrate", "calibrate", "Calibration did not finish"),
+        (stages.SESSION, "cancel", "cancel", "did not accept the cancel"),
+        (stages.SESSION, "reset", "reset", "did not accept the settings reset"),
+        (stages.SESSION, "test_page", "test_page", "did not print the test page"),
+        (None, None, "print", "before the first stage"),
+    ],
+)
+def test_every_stage_has_a_sentence(stage, detail, operation, sentence):
+    assert sentence in likely_cause(stage, detail, "boom", {}, operation)
+
+
+def test_an_unsupported_command_has_its_own_sentence():
+    text = likely_cause(
+        stages.SESSION, "reset", "Unsupported request 0x28", {}, "reset"
+    )
+    assert "rejected the command" in text
+
+
+def test_a_printer_error_wins_over_the_stage():
+    text = likely_cause(stages.TRANSFER, None, "Printer error: NoRibbon", {}, "print")
+    assert text == "No ribbon is loaded."

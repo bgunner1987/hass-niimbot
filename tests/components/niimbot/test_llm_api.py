@@ -112,13 +112,7 @@ async def raw_call(hass, llm_context, tool: str, args: dict[str, Any]) -> Any:
 
 async def call(hass: HomeAssistant, user, tool: str, **args: Any) -> dict[str, Any]:
     result = await raw_call(hass, ctx(user), tool, args)
-    return result.data if hasattr(result, "data") else result
-
-
-@dataclasses.dataclass
-class FakeToolResult:
-    data: dict[str, Any]
-    error: bool = False
+    return result.data
 
 
 # ── registration, admin, feature detection ───────────────────────────────
@@ -135,11 +129,11 @@ async def test_api_is_registered_with_its_tools(
     assert set(tools) == {"list_printers", "get_payload_guide", "print_label"}
     assert "list_printers" in instance.api_prompt
     assert all(tool.integration == DOMAIN for tool in tools.values())
-    if hasattr(llm, "ToolAnnotations"):
-        assert tools["list_printers"].annotations.read_only
-        assert tools["get_payload_guide"].annotations.read_only
-        assert tools["print_label"].annotations.destructive
-        assert not tools["print_label"].annotations.read_only
+    assert all(tool.title for tool in tools.values())
+    assert tools["list_printers"].annotations.read_only
+    assert tools["get_payload_guide"].annotations.read_only
+    assert tools["print_label"].annotations.destructive
+    assert not tools["print_label"].annotations.read_only
 
 
 @pytest.mark.parametrize("tool", ["list_printers", "get_payload_guide", "print_label"])
@@ -167,11 +161,8 @@ async def test_printer_names_reach_the_description_of_admins_only(
     assert ADDRESS not in await description(hass_read_only_user)
 
 
-async def test_tools_return_tool_result_when_home_assistant_has_it(
-    hass: HomeAssistant, hass_admin_user, monkeypatch
-) -> None:
+async def test_tools_return_a_tool_result(hass: HomeAssistant, hass_admin_user) -> None:
     await setup_entry(hass)
-    monkeypatch.setattr(llm_api, "_ToolResult", FakeToolResult)
     context = ctx(hass_admin_user)
     for tool, args in (
         ("list_printers", {}),
@@ -182,41 +173,9 @@ async def test_tools_return_tool_result_when_home_assistant_has_it(
         ),
     ):
         result = await raw_call(hass, context, tool, args)
-        assert isinstance(result, FakeToolResult)
+        assert isinstance(result, llm.ToolResult)
+        assert result.error is False
         assert isinstance(result.data, dict)
-
-
-async def test_older_home_assistant_without_tool_result_or_annotations(
-    hass: HomeAssistant, hass_admin_user, monkeypatch
-) -> None:
-    await setup_entry(hass)
-    monkeypatch.setattr(llm_api, "_ToolResult", None)
-    result = await raw_call(hass, ctx(hass_admin_user), "list_printers", {})
-    assert isinstance(result, dict)
-    assert len(result["printers"]) == 1
-    # No ToolAnnotations: the module attributes are None and the tools declare none.
-    monkeypatch.delattr(llm, "ToolAnnotations", raising=False)
-    monkeypatch.delattr(llm, "selector_serializer", raising=False)
-    import importlib
-
-    module = importlib.reload(llm_api)
-    try:
-        assert module._READ_ONLY_ANNOTATIONS is None
-        assert module._DESTRUCTIVE_ANNOTATIONS is None
-        instance = await module.NiimbotLLMAPI(
-            hass=hass, id="x", name="x"
-        ).async_get_api_instance(ctx(hass_admin_user))
-        assert instance.custom_serializer is None or not hasattr(
-            llm, "selector_serializer"
-        )
-        assert {tool.name for tool in instance.tools} == {
-            "list_printers",
-            "get_payload_guide",
-            "print_label",
-        }
-    finally:
-        monkeypatch.undo()
-        importlib.reload(llm_api)
 
 
 # ── list_printers ────────────────────────────────────────────────────────
@@ -231,7 +190,7 @@ async def test_list_printers_content(hass: HomeAssistant, hass_admin_user) -> No
         device.id, area_id=area.id, name_by_user="Pantry B21"
     )
     data = entry.runtime_data
-    data.device._cloud_label_attrs = {
+    data.device.cloud_label_attrs = {
         "label_name": "Spice jar",
         "label_width_mm": 40.0,
         "label_height_mm": 30.0,
@@ -384,7 +343,7 @@ async def test_preview_uses_the_cloud_label_size_and_rotates_the_whole_drawing(
     hass: HomeAssistant, hass_admin_user
 ) -> None:
     entry = await setup_entry(hass)
-    entry.runtime_data.device._cloud_label_attrs = {
+    entry.runtime_data.device.cloud_label_attrs = {
         "print_width_px": 300,
         "print_height_px": 100,
     }
@@ -1011,7 +970,6 @@ async def test_options_flow_has_the_ai_printing_option_off_by_default(
     done = await hass.config_entries.options.async_configure(
         flow["flow_id"],
         {
-            "scan_interval": 600,
             "keep_connection": False,
             "use_cloud_label_info": False,
             CONF_ALLOW_AI_PRINTING: True,

@@ -5,7 +5,10 @@ import json
 import os
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from homeassistant.const import CONF_ADDRESS, CONF_SCAN_INTERVAL
+import pytest
+from bleak.exc import BleakError
+from homeassistant.config_entries import SOURCE_BLUETOOTH, SOURCE_IGNORE, SOURCE_USER
+from homeassistant.const import CONF_ADDRESS
 from custom_components.niimbot.config_flow import (
     NiimbotConfigFlow,
     Discovery,
@@ -15,10 +18,14 @@ from custom_components.niimbot.const import (
     CONF_KEEP_CONNECTION,
     CONF_USE_CLOUD_LABEL_INFO,
     DEFAULT_KEEP_CONNECTION,
-    DEFAULT_SCAN_INTERVAL,
     DEFAULT_USE_CLOUD_LABEL_INFO,
+    DOMAIN,
     NIIMBOT_SERVICE_UUID,
 )
+from custom_components.niimbot.niimprint import NiimbotDevice
+from pytest_homeassistant.common import MockConfigEntry
+
+from .conftest import ADDRESS, ADDRESS_2, setup_entry
 
 MANIFEST_PATH = os.path.join(
     os.path.dirname(__file__),
@@ -266,12 +273,12 @@ def test_async_step_user_creates_entry():
 
         user_input = {
             CONF_ADDRESS: "AA:BB:CC:DD:EE:01",
-            CONF_SCAN_INTERVAL: DEFAULT_SCAN_INTERVAL,
             CONF_KEEP_CONNECTION: DEFAULT_KEEP_CONNECTION,
             CONF_USE_CLOUD_LABEL_INFO: DEFAULT_USE_CLOUD_LABEL_INFO,
         }
 
-        result = await flow.async_step_user(user_input=user_input)
+        with patch.object(flow, "_async_test_printer", return_value={}):
+            result = await flow.async_step_user(user_input=user_input)
 
         flow.async_set_unique_id.assert_awaited_once_with(
             "AA:BB:CC:DD:EE:01", raise_on_progress=False
@@ -313,7 +320,7 @@ def test_async_step_bluetooth():
     asyncio.run(_test())
 
 
-async def test_flow_manager_creates_and_loads_printer(hass, enable_bluetooth):
+async def test_flow_manager_creates_and_loads_printer(hass, simulated_printer):
     """User discovery goes through HA's flow manager into actual entry setup."""
     from homeassistant.config_entries import SOURCE_USER, ConfigEntryState
     from custom_components.niimbot.const import DOMAIN
@@ -331,7 +338,6 @@ async def test_flow_manager_creates_and_loads_printer(hass, enable_bluetooth):
             result["flow_id"],
             {
                 CONF_ADDRESS: info.address,
-                CONF_SCAN_INTERVAL: DEFAULT_SCAN_INTERVAL,
                 CONF_KEEP_CONNECTION: DEFAULT_KEEP_CONNECTION,
                 CONF_USE_CLOUD_LABEL_INFO: DEFAULT_USE_CLOUD_LABEL_INFO,
             },
@@ -340,6 +346,14 @@ async def test_flow_manager_creates_and_loads_printer(hass, enable_bluetooth):
     assert result["type"] == "create_entry"
     assert result["result"].state is ConfigEntryState.LOADED
     assert result["result"].unique_id == info.address
+    assert result["title"] == "B1-1234"
+    assert result["data"] == {
+        CONF_ADDRESS: info.address,
+        CONF_KEEP_CONNECTION: DEFAULT_KEEP_CONNECTION,
+        CONF_USE_CLOUD_LABEL_INFO: DEFAULT_USE_CLOUD_LABEL_INFO,
+    }
+    # The flow's own connection test, then the first poll of the entry.
+    assert simulated_printer.connects == 2
 
 
 async def test_flow_manager_aborts_when_discovery_is_empty(hass, enable_bluetooth):
@@ -373,3 +387,110 @@ async def test_flow_manager_rejects_duplicate_bluetooth_printer(hass, enable_blu
     )
     assert result["type"] == "abort"
     assert result["reason"] == "already_configured"
+
+
+OPTIONS = {
+    CONF_KEEP_CONNECTION: True,
+    CONF_USE_CLOUD_LABEL_INFO: False,
+}
+
+
+@pytest.mark.parametrize(
+    ("failure", "error"),
+    [
+        (BleakError("no free slot"), "cannot_connect"),
+        (TimeoutError(), "cannot_connect"),
+        (ValueError("bug"), "unknown"),
+        (None, "not_visible"),
+    ],
+)
+@pytest.mark.parametrize("source", [SOURCE_USER, SOURCE_BLUETOOTH])
+async def test_a_failed_connection_can_be_retried(
+    hass, simulated_printer, source, failure, error
+):
+    """The form shows why it failed, keeps what was entered and works afterwards."""
+    info = _make_discovery_info("AA:BB:CC:DD:EE:01", name="B1-1234")
+    user_input = OPTIONS | (
+        {CONF_ADDRESS: info.address} if source == SOURCE_USER else {}
+    )
+    with patch(
+        "custom_components.niimbot.config_flow.async_discovered_service_info",
+        return_value=[info],
+    ):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN,
+            context={"source": source},
+            data=info if source != SOURCE_USER else None,
+        )
+        assert result["type"] == "form"
+        assert not result["errors"]
+
+        if failure is None:
+            broken = patch(
+                "custom_components.niimbot.config_flow.async_ble_device_from_address",
+                return_value=None,
+            )
+        elif isinstance(failure, ValueError):
+            broken = patch.object(NiimbotDevice, "test_connection", side_effect=failure)
+        else:
+            broken = patch.object(simulated_printer, "fail_connect", failure)
+        with broken:
+            result = await hass.config_entries.flow.async_configure(
+                result["flow_id"], user_input
+            )
+        assert result["type"] == "form"
+        assert result["errors"] == {"base": error}
+        suggested = {
+            str(key): key.description["suggested_value"]
+            for key in result["data_schema"].schema
+        }
+        assert suggested == user_input
+
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], user_input
+        )
+        await hass.async_block_till_done()
+    assert result["type"] == "create_entry"
+    assert result["title"] == "B1-1234"
+    assert result["data"] == user_input
+    assert result["result"].unique_id == info.address
+    assert result["result"].runtime_data.device.keep_connection is True
+
+
+async def test_configured_printers_are_not_offered(hass, simulated_printer):
+    """An ignored one is: adding it by hand ends the ignoring."""
+    await setup_entry(hass)
+    configured = _make_discovery_info(ADDRESS, name="B1-1")
+    ignored = _make_discovery_info(ADDRESS_2, name="B1-2")
+    MockConfigEntry(
+        domain=DOMAIN, unique_id=ADDRESS_2, source=SOURCE_IGNORE
+    ).add_to_hass(hass)
+    with patch(
+        "custom_components.niimbot.config_flow.async_discovered_service_info",
+        return_value=[configured, ignored],
+    ):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": SOURCE_USER}
+        )
+    address = next(iter(result["data_schema"].schema))
+    assert set(result["data_schema"].schema[address].container) == {ADDRESS_2}
+
+
+async def test_user_flow_aborts_when_the_printer_was_added_meanwhile(
+    hass, simulated_printer
+):
+    info = _make_discovery_info(ADDRESS, name="B1-1234")
+    with patch(
+        "custom_components.niimbot.config_flow.async_discovered_service_info",
+        return_value=[info],
+    ):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": SOURCE_USER}
+        )
+    await setup_entry(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], OPTIONS | {CONF_ADDRESS: ADDRESS}
+    )
+    assert result["type"] == "abort"
+    assert result["reason"] == "already_configured"
+    assert len(hass.config_entries.async_entries(DOMAIN)) == 1

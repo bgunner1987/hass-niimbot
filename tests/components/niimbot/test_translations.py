@@ -11,7 +11,6 @@ EN_PATH = os.path.join(COMPONENT_DIR, "translations", "en.json")
 KO_PATH = os.path.join(COMPONENT_DIR, "translations", "ko.json")
 
 EXPECTED_OPTION_KEYS = {
-    "scan_interval",
     "keep_connection",
     "use_cloud_label_info",
 }
@@ -41,9 +40,8 @@ def test_config_flow_options_and_descriptions_are_complete():
         # Check config.step.user
         user_data = data["config"]["step"]["user"]["data"]
         user_desc = data["config"]["step"]["user"]["data_description"]
-        assert EXPECTED_OPTION_KEYS.issubset(set(user_data.keys()))
-        assert EXPECTED_OPTION_KEYS == set(user_desc.keys())
-        assert "address" in user_data
+        assert EXPECTED_OPTION_KEYS | {"address"} == set(user_data.keys())
+        assert EXPECTED_OPTION_KEYS | {"address"} == set(user_desc.keys())
 
         # Check config.step.bluetooth_confirm
         bt_data = data["config"]["step"]["bluetooth_confirm"]["data"]

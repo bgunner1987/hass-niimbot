@@ -1,6 +1,6 @@
 """Print the pinned requirements of Home Assistant components the tests load.
 
-pytest-homeassistant-custom-component installs Home Assistant core but not the
+pytest-homeassistant installs Home Assistant core but not the
 requirements of individual components. bluetooth_adapters (and the bluetooth
 stack it pulls in) and the recorder are needed to set this integration up.
 Reading them from the installed HA keeps the pins in step with whatever HA

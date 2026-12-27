@@ -392,3 +392,57 @@ def test_cloud_error_omits_credentials_and_private_request_data(monkeypatch, cap
     assert barcode not in caplog.text
     assert "secret" not in caplog.text
     assert "OSError" in caplog.text
+
+
+def test_unusable_catalogue_values_are_left_out():
+    info = parse_label_data(
+        {
+            "name": "Plain",
+            "width": "wide",
+            "height": 30,
+            "paccuracyName": 203,
+            "rotate": "sideways",
+            "margin": "none",
+        }
+    )
+    assert info["label_name"] == "Plain"
+    assert info["label_width_px"] is None
+    assert info["label_height_px"] == 240
+    assert info["rotate"] is None
+    assert info["margin"] is None
+    assert parse_label_data({"paccuracyName": "x", "width": 1})["dpi"] is None
+
+
+def test_storage_that_fails_does_not_stop_the_lookup(monkeypatch, caplog):
+    class BrokenStore(FakeStore):
+        async def async_load(self):
+            raise OSError("/config/private")
+
+        async def async_save(self, data):
+            raise OSError("/config/private")
+
+    async def _test():
+        session = FakeSession(lambda barcode: FakeResponse(200, SUCCESS_BODY))
+        lookup = _lookup_with(monkeypatch, session, BrokenStore())
+        info = await lookup.get("6972842748577")
+        assert info["label_name"] == "White 50x30"
+        # Kept in memory at least.
+        assert await lookup.get("6972842748577") == info
+        assert len(session.calls) == 1
+
+    run(_test())
+    assert "Failed to load cloud label cache: OSError" in caplog.text
+    assert "Failed to persist cloud label cache: OSError" in caplog.text
+    assert "private" not in caplog.text
+
+
+def test_an_unexpected_error_is_a_retryable_failure(monkeypatch):
+    async def _test():
+        lookup = _lookup_with(
+            monkeypatch, FakeSession(RaisingResponse(KeyError("x"))), FakeStore()
+        )
+        assert await lookup.get("1") is None
+        assert lookup.last_error == "KeyError"
+        assert lookup.last_result_definitive is False
+
+    run(_test())

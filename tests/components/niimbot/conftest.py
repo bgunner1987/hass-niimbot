@@ -7,7 +7,7 @@ the ``hass`` fixture; custom integrations are enabled only for those.
 from __future__ import annotations
 
 # <!-- hass-standards:domain-fixtures:start -->
-# Use pytest_homeassistant_custom_component.common.MockConfigEntry for
+# Use pytest_homeassistant.common.MockConfigEntry for
 # mock_config_entry when the integration uses config entries.
 # Define mock_client only when an external communication client is present.
 # Mock external communication boundaries, never Home Assistant core modules.
@@ -20,7 +20,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import CONNECTION_BLUETOOTH
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.niimbot.const import DOMAIN
 
@@ -180,3 +180,42 @@ def payload_example_adapter():
         )
 
     return adapter
+
+
+@pytest.fixture
+def simulated_printer(enable_bluetooth):
+    """A printer in Bluetooth range that answers on the wire."""
+    from unittest.mock import patch
+
+    from .simulated_printer import SimulatedPrinter
+
+    printer = SimulatedPrinter()
+    visible = lambda hass, address, connectable=True: make_ble_device(address)  # noqa: E731
+    with (
+        patch(
+            "homeassistant.components.bluetooth.async_ble_device_from_address", visible
+        ),
+        patch(
+            "custom_components.niimbot.config_flow.async_ble_device_from_address",
+            visible,
+        ),
+        patch("blesession.session.establish_connection", printer.establish_connection),
+    ):
+        yield printer
+
+
+def state_of(hass: HomeAssistant, entry: MockConfigEntry, platform: str, key: str):
+    """The state of an entity, found by the suffix of its unique id."""
+    from homeassistant.helpers import entity_registry as er
+
+    entities = [
+        entity
+        for entity in er.async_entries_for_config_entry(
+            er.async_get(hass), entry.entry_id
+        )
+        if entity.domain == platform and entity.unique_id.endswith(f"_{key}")
+    ]
+    assert len(entities) == 1, (platform, key)
+    state = hass.states.get(entities[0].entity_id)
+    assert state is not None, entities[0].entity_id
+    return state

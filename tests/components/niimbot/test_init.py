@@ -81,7 +81,9 @@ async def test_a_session_is_recorded_and_a_report_that_cannot_be_built_still_cou
     def boom(*_args, **_kwargs):
         raise RuntimeError("radio")
 
-    monkeypatch.setattr("custom_components.niimbot.build_session_report", boom)
+    monkeypatch.setattr(
+        "custom_components.niimbot.coordinator.build_session_report", boom
+    )
     failed = SessionTrace()
     device.last_error_trace = failed
     device.callback_session("print", failed, OSError("down"))
@@ -233,7 +235,7 @@ async def test_partial_platform_setup_failure_cleans_entities_and_connection(
 ):
     """A failure after forwarding actual platforms releases their resources."""
     from unittest.mock import AsyncMock, patch
-    from pytest_homeassistant_custom_component.common import MockConfigEntry
+    from pytest_homeassistant.common import MockConfigEntry
     from custom_components.niimbot.niimprint.parser import NiimbotDevice
     from homeassistant.helpers import entity_registry as er
 
@@ -275,14 +277,12 @@ async def test_options_flow_saves_settings_and_reloads(hass, enable_bluetooth):
         CONF_KEEP_CONNECTION,
         CONF_USE_CLOUD_LABEL_INFO,
     )
-    from homeassistant.const import CONF_SCAN_INTERVAL
 
     entry = await setup_entry(hass)
     old_device = entry.runtime_data.device
     result = await hass.config_entries.options.async_init(entry.entry_id)
     assert result["type"] == "form"
     options = {
-        CONF_SCAN_INTERVAL: 60,
         CONF_KEEP_CONNECTION: True,
         CONF_USE_CLOUD_LABEL_INFO: False,
     }

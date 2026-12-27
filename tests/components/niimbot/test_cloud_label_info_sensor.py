@@ -16,7 +16,7 @@ class _FakeCoordinator:
 
 def test_cloud_label_info_sensor_exposes_status_and_requested_at():
     device = NiimbotDevice("11:22:33:44:55:66")
-    device._cloud_lookup_state = {
+    device.cloud_lookup_state = {
         "status": "found",
         "barcode": "10262260",
         "requested_at": "2026-08-09T05:45:00+00:00",
@@ -41,7 +41,7 @@ def test_cloud_label_info_sensor_exposes_status_and_requested_at():
 
 def test_cloud_label_info_sensor_prefers_label_name_as_state():
     device = NiimbotDevice("11:22:33:44:55:66")
-    device._cloud_lookup_state = {
+    device.cloud_lookup_state = {
         "status": "found",
         "barcode": "1",
         "requested_at": "2026-08-09T05:45:00+00:00",
