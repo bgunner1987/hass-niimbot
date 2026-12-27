@@ -366,4 +366,6 @@ PR 생성·동일 head의 Tests/Validate 및 독립 최종 리뷰를 기록합�
 - Command: `python -m pytest tests/components/niimbot/ --timeout 120 --ignore=tests/components/niimbot/test_payload_examples.py`. Line coverage 98 %, lowest module 96 %, config flow 100 %.
 - Before/after comparison against the simulated printer (setup, a print, printer off): unique IDs, entity IDs, states, units, attributes, device data and the packets sent to the printer are the same, apart from icons that now come from `icons.json`.
 - Local Hassfest (custom mode), Ruff, Pylint and strict mypy with the Core configuration: no findings.
+- Validate now builds Hassfest from HA 2026.12.3 (`88cf139e2cae5a6b00e7c4ee747b0cf28178b572`): the 2026.11 source pinned before refuses the manifest key `connectivity`.
+- Blocked: both jobs of the Tests workflow stop during installation. The shared `python-environment` action of v1.3.3 requires `pytest-homeassistant-custom-component` in the `ha` profile and does not know its successor `pytest-homeassistant`. It needs a new central release.
 - TODO: the central payload contract and `check_integration.py` (the standards checkout was not available), remote CI including the changed `dependency-modes`, and a print on a real printer. Do not record these as PASS from this entry.

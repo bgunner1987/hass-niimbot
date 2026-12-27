@@ -16,4 +16,5 @@ jobs:
   validate:
     uses: eigger/hass-repo-standards/.github/workflows/validate-integration.yml@v1.3.3 # reviewed shared standards release
     with:
-      hassfest-core-ref: ec18d8b25d1ee39aa8b85a72a170e42bee33228c
+      # Home Assistant 2026.12.3; older sources do not know the manifest key connectivity.
+      hassfest-core-ref: 88cf139e2cae5a6b00e7c4ee747b0cf28178b572
