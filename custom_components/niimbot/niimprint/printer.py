@@ -1032,7 +1032,7 @@ class PrinterClient:
                     _LOGGER.debug("%s; resyncing", err)
                 else:
                     if start:
-                        _LOGGER.debug("Resyncing packet buffer, skipped %d bytes", start)
+                        _LOGGER.debug("Resynced, skipped %d bytes", start)
                     del buffer[:end]
                     return packet
             start = buffer.find(b"\x55\x55", start + 1)
