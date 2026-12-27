@@ -69,12 +69,34 @@ def test_packet_repr() -> None:
         damaged(GOOD),
         damaged(NiimbotPacket(0xE0, b"\x00\x01")) + damaged(GOOD),
         b"\x00\x01\x02",
+        # The last byte of the garbage looks like the start of a header.
+        b"\x00\x01\x55",
+        # A damaged length byte that announces more bytes than will arrive.
+        b"\x55\x55\xdd\xff" + GOOD.to_bytes()[4:],
+        # The end of the packet before is missing.
+        GOOD.to_bytes()[:-6],
     ],
 )
 async def test_the_packet_after_damaged_bytes_is_read(before: bytes) -> None:
     client = PrinterClient(transport=RawTransport(before + GOOD.to_bytes()))
     heartbeat = await client.heartbeat()
     assert heartbeat["powerlevel"] == 4
+    assert client._packetbuf == b""
+
+
+@pytest.mark.parametrize("size", [1, 2, 3, 5, 20])
+async def test_a_packet_in_several_notifications(size: int) -> None:
+    """Also when the garbage before it and its header are split between two."""
+    raw = b"\x00\x01\x02\x03\x04" + GOOD.to_bytes()
+    client = PrinterClient(
+        transport=RawTransport(*(raw[i : i + size] for i in range(0, len(raw), size)))
+    )
+    packets = []
+    while client._transport._responses:
+        packets += await client._recv()
+    assert [(packet.type, packet.data) for packet in packets] == [
+        (GOOD.type, GOOD.data)
+    ]
     assert client._packetbuf == b""
 
 

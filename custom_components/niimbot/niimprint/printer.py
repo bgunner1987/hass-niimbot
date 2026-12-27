@@ -1005,33 +1005,42 @@ class PrinterClient:
             self._packetbuf.extend(await self._transport.read(1024, timeout=timeout))
         except TimeoutError:
             return packets
-        while len(self._packetbuf) > 4:
-            # Resync to the next 0x55 0x55 header, discarding any stale bytes
-            # left over from unsolicited mid-stream packets.
-            if self._packetbuf[0] != 0x55 or self._packetbuf[1] != 0x55:
-                skip = self._packetbuf.find(b"\x55\x55")
-                if skip == -1:
-                    self._packetbuf.clear()
-                    break
-                _LOGGER.debug("Resyncing packet buffer, skipping %d bytes", skip)
-                del self._packetbuf[:skip]
-                continue
-            pkt_len = self._packetbuf[3] + 7
-            if len(self._packetbuf) >= pkt_len:
-                try:
-                    packet = NiimbotPacket.from_bytes(self._packetbuf[:pkt_len])
-                except ValueError as err:
-                    # Drop only this header: a kept link would otherwise fail
-                    # on the same bytes at every later read.
-                    _LOGGER.debug("%s; resyncing", err)
-                    del self._packetbuf[:2]
-                    continue
-                self._log_buffer("recv", packet.to_bytes())
-                packets.append(packet)
-                del self._packetbuf[:pkt_len]
-            else:
-                break
+        while (packet := self._next_packet()) is not None:
+            self._log_buffer("recv", packet.to_bytes())
+            packets.append(packet)
         return packets
+
+    def _next_packet(self) -> NiimbotPacket | None:
+        """Take the next intact packet off the buffer; None when bytes are missing.
+
+        Damaged packets and bytes between packets are skipped. A damaged length
+        byte can announce 262 bytes, so a packet that looks incomplete is dropped
+        too once an intact one follows it.
+        """
+        buffer = self._packetbuf
+        incomplete: int | None = None
+        start = buffer.find(b"\x55\x55")
+        while start != -1:
+            end = start + buffer[start + 3] + 7 if start + 3 < len(buffer) else None
+            if end is None or end > len(buffer):
+                if incomplete is None:
+                    incomplete = start
+            else:
+                try:
+                    packet = NiimbotPacket.from_bytes(buffer[start:end])
+                except ValueError as err:
+                    _LOGGER.debug("%s; resyncing", err)
+                else:
+                    if start:
+                        _LOGGER.debug("Resyncing packet buffer, skipped %d bytes", start)
+                    del buffer[:end]
+                    return packet
+            start = buffer.find(b"\x55\x55", start + 1)
+        if incomplete is None:
+            # A header can be split between its two bytes.
+            incomplete = len(buffer) - buffer.endswith(b"\x55")
+        del buffer[:incomplete]
+        return None
 
     async def _send(
         self, packet: NiimbotPacket, response: bool = True, prefix: bytes = b""
