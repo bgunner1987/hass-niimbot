@@ -360,8 +360,8 @@ PR 생성·동일 head의 Tests/Validate 및 독립 최종 리뷰를 기록합�
 
 | Environment | HA / pytest-homeassistant | blesession / imagespec | Result |
 |---|---|---|---|
-| current | 2026.12.3 / 2026.12.3 | 0.10.0 / 1.3.0 | **897 passed** |
-| declared minimum | 2026.12.0 / 2026.12.0 | 0.10.0 / 1.3.0 | **897 passed** |
+| current | 2026.12.3 / 2026.12.3 | 0.10.0 / 1.3.0 | **905 passed** |
+| declared minimum | 2026.12.0 / 2026.12.0 | 0.10.0 / 1.3.0 | **905 passed** |
 
 - Command: `python -m pytest tests/components/niimbot/ --timeout 120 --ignore=tests/components/niimbot/test_payload_examples.py`. Line coverage 98 %, lowest module 96 %, config flow 100 %.
 - Before/after comparison against the simulated printer (setup, a print, printer off): unique IDs, entity IDs, states, units, attributes, device data and the packets sent to the printer are the same, apart from icons that now come from `icons.json`.
